@@ -3,6 +3,8 @@
 merge_pi_db.py — merge rows FROM the Pi's database INTO the local one.
 ------------------------------------------------------------------------------
 Usage:
+    ./merge_pi_db.py --all                             # every table
+    ./merge_pi_db.py --from-file rpizero3_2026-11-18 --all
     ./merge_pi_db.py                                   # samples, all rows
     ./merge_pi_db.py C1015 C1016 ...                   # samples, by samp_no
     ./merge_pi_db.py --from-file rpizero3_2026-11-18 C1056   # a pulled copy
@@ -93,6 +95,13 @@ deleting it), the two-sided rules above apply.  After pushdb.sh, or after
 restoring the desktop db from a backup, delete the base, since it no longer
 matches what the two sides last agreed on.  `--no-base` neither uses nor
 updates it.
+
+`--all` merges every table both databases have, alphabetically, each the
+way its schema calls for, after one schema step covering the whole
+database.  Each table is its own step (skip one, and the others still
+merge); quit stops everything; the live db is written once at the end.
+Desktop-only tables are left alone.  It can't be combined with --table,
+--mode or key values.
 
 `--mode keyed` forces matching on a natural key; `--mode mirror` replaces
 the whole local table with the Pi's, rowids and all, without asking (it
@@ -2612,8 +2621,11 @@ def parse_args(argv):
                         "(matched with the key's collation; samp_no ignores "
                         "case).  Omit to merge every row.  Not used in "
                         "mirror mode.")
-    p.add_argument("--table", default=DEFAULT_TABLE,
+    p.add_argument("--table", default=None,
                    help=f"table to copy (default: {DEFAULT_TABLE})")
+    p.add_argument("--all", action="store_true",
+                   help="merge every table both databases have, each as its "
+                        "schema calls for, and write once at the end")
     p.add_argument("--mode", choices=("keyed", "mirror"), default=None,
                    help="override the mode chosen from the schema (keyed "
                         "if the table has a natural key, else mirror)")
@@ -2640,7 +2652,54 @@ def parse_args(argv):
                         "A schema-version mismatch still stops the run.")
     p.add_argument("--dry-run", action="store_true",
                    help="show what would change without writing")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.all:
+        clash = [name for name, given in (
+            ("--table", args.table), ("--mode", args.mode),
+            ("key values", args.keys)) if given]
+        if clash:
+            p.error(f"--all merges every table whole, each its own way; it "
+                    f"can't be combined with {', '.join(clash)}")
+    if args.table is None:
+        args.table = DEFAULT_TABLE
+    return args
+
+
+def tables_to_merge(rcon: sqlite3.Connection,
+                    lcon: sqlite3.Connection) -> list[str]:
+    """
+    For --all: every table both databases have, alphabetically.  Tables only
+    the desktop has (sample_roi) are named and left alone; a table only the
+    Pi has was offered in the schema step, and is merged if it was added.
+    """
+    pi, local = set(table_names(rcon)), table_names(lcon)
+    desktop_only = [t for t in local if t not in pi]
+    if desktop_only:
+        print(f"Note: desktop-only table(s) left alone: "
+              f"{', '.join(desktop_only)}")
+    return [t for t in local if t in pi]
+
+
+def merge_one(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
+              table: str, args, ask: Callable[[str], str],
+              bcon: sqlite3.Connection | None) -> StepResult:
+    """Merge one table both databases have, noting Pi columns left out."""
+    cols, remote_only, local_only = shared_columns(rcon, lcon, table)
+    if remote_only:
+        print(f"Note: Pi columns of {table} left out, so not copied: "
+              f"{', '.join(remote_only)}")
+    return merge_table(rcon, lcon, table, cols, local_only, args.mode,
+                       args.keys, ask, args.dry_run, bcon)
+
+
+def print_all_summary(tables: list[str], settled: list[str],
+                      dry_run: bool) -> None:
+    """After --all: which tables were left unsettled (skipped or refused)."""
+    if dry_run:
+        return
+    open_ = [t for t in tables if t not in settled]
+    print(f">>> All tables: {len(settled)} of {len(tables)} merged"
+          + (f"; skipped or refused: {', '.join(open_)}" if open_ else ""))
 
 
 def source_label(args, pi_path: Path) -> str:
@@ -2690,37 +2749,40 @@ def run(args, live: Path, ask: Callable[[str], str]) -> int:
                     return 0
 
                 schema_applied = run_schema_step(
-                    compare_schemas(rcon, lcon, [args.table]), rcon, lcon,
-                    ask, args.dry_run)
-                if args.table not in table_names(lcon):
-                    if args.dry_run:
-                        print(f"  (dry run: `{args.table}` doesn't exist on "
-                              f"the desktop yet, so there are no rows to "
-                              f"compare)")
-                        return 0
+                    compare_schemas(rcon, lcon,
+                                    None if args.all else [args.table]),
+                    rcon, lcon, ask, args.dry_run)
+                if args.all:
+                    tables = tables_to_merge(rcon, lcon)
+                elif args.table in table_names(lcon):
+                    tables = [args.table]
+                elif args.dry_run:
+                    print(f"  (dry run: `{args.table}` doesn't exist on "
+                          f"the desktop yet, so there are no rows to "
+                          f"compare)")
+                    return 0
+                else:
                     raise MergeAborted(f"the desktop has no `{args.table}` "
                                        f"table (its creation was left out)")
 
-                cols, remote_only, local_only = shared_columns(
-                    rcon, lcon, args.table)
-                if remote_only:
-                    print(f"Note: Pi columns left out, so not copied: "
-                          f"{', '.join(remote_only)}")
-
-                result = merge_table(rcon, lcon, args.table, cols,
-                                     local_only, args.mode, args.keys,
-                                     ask, args.dry_run, bcon)
+                # The base records a table only once the desktop has taken
+                # in (or knowingly declined) everything the Pi had in it.
+                settled, written = [], 0
+                for table in tables:
+                    result = merge_one(rcon, lcon, table, args, ask, bcon)
+                    written += result.written
+                    if result.settled:
+                        settled.append(table)
+                if args.all:
+                    print_all_summary(tables, settled, args.dry_run)
                 # Schema changes are counted separately from rows, so a
                 # schema-only merge is still written.
-                changes = result.written + schema_applied
+                changes = written + schema_applied
             finally:
                 lcon.close()
 
             if not writing:
                 return 0
-            # The base records a table only once the desktop has taken in
-            # (or knowingly declined) everything the Pi had in it.
-            settled = [args.table] if result.settled else []
             if args.keys and not args.no_base:
                 print(f"Note: only some keys were merged, so the merge base "
                       f"for {args.table} is left as it was.")

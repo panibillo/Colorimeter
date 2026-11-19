@@ -2,7 +2,8 @@
 """
 Unit tests for desktop/merge_pi_db.py: the safety layer (step 1), the
 schema comparison (step 2), keyed tables (step 3), settings and versioned
-tables (step 4), log tables (step 5), and the merge base (step 6).
+tables (step 4), log tables (step 5), the merge base (step 6), and
+merging every table at once with --all (step 7).
 
 What these tests hold the script to: the live database is written only by a
 single os.replace of a checked staging copy, after a yes, with a backup that
@@ -1231,6 +1232,66 @@ class MergeBaseTest(MergeRun, unittest.TestCase):
         self.assertIn("1 Pi row(s) the desktop deleted", self.stdout)
         self.assertEqual(self.query("SELECT msg FROM lg ORDER BY rowid"),
                          [("A",), ("C",)])
+
+
+class AllTablesTest(MergeRun, unittest.TestCase):
+    """
+    --all: every table both sides have, each merged its own way, one write.
+    Desktop: samples C1 | lg A | local_t (desktop only).
+    Pi:      samples C1, C2 | lg A, B.
+    """
+
+    def setUp(self):
+        self.make_folder()
+        make_db(self.live, {"C1": "a"})
+        make_db(self.pi, {"C1": "a", "C2": "b"})
+        make_log(self.live, [(1, "A", 1)],
+                 ddl="CREATE TABLE lg (rowid INTEGER PRIMARY KEY, msg TEXT, "
+                     "n INTEGER)")
+        make_log(self.pi, [(1, "A", 1), (2, "B", 2)])
+        set_rows(self.live, "CREATE TABLE local_t (x)",
+                 "INSERT INTO local_t VALUES (1)")
+        self.base = self.dir / "colorimeter.pi-base.sqlite"
+
+    def test_every_table_and_one_write(self):
+        ask = Answers("a", "a", "y")            # lg, samples, then write
+        self.assertEqual(self.run_main("--all", ask=ask), 0)
+        self.assertEqual(sum(WRITE_PROMPT in p for p in ask.prompts), 1)
+        self.assertEqual(read_samples(self.live), {"C1": "a", "C2": "b"})
+        self.assertEqual(self.query("SELECT msg FROM lg ORDER BY rowid"),
+                         [("A",), ("B",)])
+        self.assertEqual(self.query("SELECT x FROM local_t"), [(1,)])
+        self.assertIn("desktop-only table(s) left alone: local_t",
+                      self.stdout)
+        self.assertIn("2 of 2 merged", self.stdout)
+        con = sqlite3.connect(self.base)
+        self.assertEqual(sorted(r[0] for r in con.execute(
+            "SELECT tbl FROM _merge_base")), ["lg", "samples"])
+        con.close()
+
+    def test_skipping_one_table_keeps_the_others(self):
+        self.assertEqual(self.run_main("--all", ask=Answers("s", "a", "y")),
+                         0)
+        self.assertEqual(self.query("SELECT msg FROM lg"), [("A",)])
+        self.assertEqual(read_samples(self.live), {"C1": "a", "C2": "b"})
+        self.assertIn("skipped or refused: lg", self.stdout)
+        con = sqlite3.connect(self.base)
+        self.assertEqual([r[0] for r in con.execute(
+            "SELECT tbl FROM _merge_base")], ["samples"])
+        con.close()
+
+    def test_quit_writes_nothing(self):
+        before = self.live.read_bytes()
+        self.assertEqual(self.run_main("--all", ask=Answers("a", "q")), 1)
+        self.assertEqual(self.live.read_bytes(), before)
+        self.assertFalse(self.base.exists())
+
+    def test_not_combined_with_a_table_mode_or_keys(self):
+        for extra in (["--table", "lg"], ["--mode", "mirror"], ["C1"]):
+            with self.subTest(extra=extra), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    merge.parse_args(["--all", *extra])
 
 
 class ColumnDefinitionTest(unittest.TestCase):

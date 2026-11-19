@@ -572,6 +572,8 @@ dataset occupied, so rewriting into the same file grows it every time.
 already pulled to the desktop instead of fetching one with scp:
 
     .venv/bin/python3 desktop/merge_pi_db.py --list-tables
+    .venv/bin/python3 desktop/merge_pi_db.py --all --dry-run
+    .venv/bin/python3 desktop/merge_pi_db.py --all
     .venv/bin/python3 desktop/merge_pi_db.py --table roi --dry-run
     .venv/bin/python3 desktop/merge_pi_db.py --table roi
     .venv/bin/python3 desktop/merge_pi_db.py --from-file rpizero3_2026-11-18 C1056
@@ -584,7 +586,9 @@ already pulled to the desktop instead of fetching one with scp:
 | `log` | every other table (`exposure_log`, `data`).  Rows matched by content; the Pi's new rows appended after the desktop's; a second run appends nothing |
 | `mirror` | only with `--mode mirror`: replace the whole local table from the remote, preserving `rowid`, unasked |
 
-The mode comes from the schema; `--mode` overrides it.  Changes are made in a
+`--all` merges every table both sides have, one step per table (skip one and
+the rest still merge), and writes once.  The mode comes from the schema;
+`--mode` overrides it (single tables only).  Changes are made in a
 staging copy (`<db>.merging`) and swapped in only after an integrity check and
 a yes (`--yes` takes every suggestion and skips the questions).  The live database is first backed up to
 `<db>.bak-<YYYY-MM-DD-HHMM>`, never overwriting an older backup, unless

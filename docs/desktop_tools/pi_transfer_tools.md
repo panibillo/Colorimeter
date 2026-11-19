@@ -1,6 +1,6 @@
 # Desktop tools: moving files and data between the desktop and the Pi
 
-Last reviewed: 2026-11-19 (merge_pi_db.py keeps a merge base;
+Last reviewed: 2026-11-19 (merge_pi_db.py keeps a merge base and has --all;
 fetch_samplerows_from_pi.py renamed merge_pi_db.py 2026-11-18;
 sync_from_pi.sh deleted 2026-11-11).
 
@@ -127,11 +127,13 @@ desktop last took in.
 
 | Script | Status | What it does | Output, and where it goes |
 |---|---|---|---|
-| `desktop/merge_pi_db.py` | **Current** | `C1039 C1040` copies those `samples` rows. `--table roi` copies a table. `--from-file PATH` uses a pulled copy. With no sample numbers, merges every `samples` row. `--list-tables` (also shows when each table was last merged), `--dry-run`, `--mode keyed\|mirror`, `--yes` (take every suggestion, don't ask), `--no-backup`, `--no-base` (ignore the merge base), `--remote` (default `rpizero3`). | Database rows in `src/colorimeter.sqlite`; backup at `src/colorimeter.sqlite.bak-<YYYY-MM-DD-HHMM>`, never overwritten; merge base `src/colorimeter.pi-base.sqlite`. |
+| `desktop/merge_pi_db.py` | **Current** | `--all` merges every table both databases have, asking per table and writing once. `C1039 C1040` copies those `samples` rows. `--table roi` copies a table. `--from-file PATH` uses a pulled copy. With no sample numbers, merges every `samples` row. `--list-tables` (also shows when each table was last merged), `--dry-run`, `--mode keyed\|mirror`, `--yes` (take every suggestion, don't ask), `--no-backup`, `--no-base` (ignore the merge base), `--remote` (default `rpizero3`). | Database rows in `src/colorimeter.sqlite`; backup at `src/colorimeter.sqlite.bak-<YYYY-MM-DD-HHMM>`, never overwritten; merge base `src/colorimeter.pi-base.sqlite`. |
 | `pulldb.sh [dest]` | **Current** | Copies the Pi's whole database to a dated file. It never overwrites a file; it adds the minute to the name if needed. Host fixed to `rpizero3`. (The header comment calls it `pullpidb.sh`.) | `~/R/pi/colorimeter_<date>.sqlite` by default, or the path given. |
 
 Examples:
 
+    .venv/bin/python3 desktop/merge_pi_db.py --all --dry-run
+    .venv/bin/python3 desktop/merge_pi_db.py --all
     .venv/bin/python3 desktop/merge_pi_db.py --dry-run C1039 C1040
     .venv/bin/python3 desktop/merge_pi_db.py C1039 C1040
     .venv/bin/python3 desktop/merge_pi_db.py --from-file rpizero3_2026-11-18 C1056
@@ -193,12 +195,12 @@ What to run on the Pi after `push_pi_scripts.sh` is in
 ## Typical round trip after a session of captures
 
 1. `./pull_captures.sh rpizero3 C10nn` — the new archives.
-2. `.venv/bin/python3 desktop/merge_pi_db.py C10nn …` — their
-   `samples` rows.
-3. If the Pi's ROIs or models changed:
-   `merge_pi_db.py --table roi` (or `layermodels`).
-4. Analyze on the desktop.
-5. Only if the desktop made rows the Pi needs: stop the program on the Pi,
+2. `.venv/bin/python3 desktop/merge_pi_db.py --all` — every table, each
+   merged its own way; with the merge base, only what the Pi changed is
+   asked about. (`merge_pi_db.py C10nn …` merges just those `samples`
+   rows.)
+3. Analyze on the desktop.
+4. Only if the desktop made rows the Pi needs: stop the program on the Pi,
    then `./pushdb.sh`, then delete `src/colorimeter.pi-base.sqlite`.
 
 ---
