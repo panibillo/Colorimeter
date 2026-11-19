@@ -2832,6 +2832,199 @@ ABOUT_3I = {
 }
 
 
+# --- Step 3j: is the blue-end ceiling a reflected-light floor? -----------
+#
+# Thought experiment.  Of the light the pad returns, a fraction g (relative
+# to the dry pad) comes back without ever passing dye: glare off the
+# surface, stray light in the optics, or undyed fibers inside a pixel.
+# Then post / pre = r = g + (1 - g) * T, where T is what the dye lets
+# through, and the dye's own absorbance is
+#     A' = -log10((r - g) / (1 - g)).
+# With g = 0 this is the usual A.  As T -> 0, r -> g, so A stops near
+# -log10(g): a ceiling.  One g for every channel and strip.
+
+#: Floors tried, as a fraction of the dry pad's light.  The darkest 1% of
+#: C1055's violet pixels return 0.145, so g must stay below that.
+FLOORS_3J = (0.0, 0.04, 0.08, 0.10, 0.12, 0.13, 0.135, 0.14)
+#: Reference choices compared on the pad averages: (yellow, brown); orange
+#: is always C1054.
+CHOICES_3J = (("C1057", "C1055"), ("C1057", "C1058"),
+              ("C1052", "C1055"), ("C1052", "C1058"))
+#: Channels shown in the inside-strip table, violet to photo_red.
+SHOW_3J = ("violet.B", "blue.B", "cyan.Gr", "green.Gr", "amber.R",
+           "red_orange.R", "red.Gr", "photo_red.R")
+
+
+def floor_A(X, g):
+    """
+    A' = -log10((r - g) / (1 - g)), r = 10^-X: the dye's absorbance once a
+    floor g of undyed light is taken out.  NaN where r <= g.
+    """
+    r = 10.0 ** -X
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return -np.log10((r - g) / (1 - g))
+
+
+def floor_scan_3j(files=None, floors=FLOORS_3J):
+    """
+    The 3i fit (refs yellow C1057, orange C1054, brown C1055, plus an even
+    darkening gamma) redone on A' for each floor g.
+
+    Weighting.  The floor stretches dark values: a pixel's A' noise is its
+    A noise times r / (r - g), which differs from pixel to pixel, so each
+    pixel gets its own weights 1 / (sigma_k r_k / (r_k - g))^2, sigma_k
+    from `neighbor_noise`.  Pixels with r < 1.02 g in any channel are
+    dropped (counted).
+
+    Returns:
+        list, one dict per floor: g; peak (color -> reference A' in its
+        darkest channel); strips (sample -> conc, dropped, amounts (gamma,
+        yellow, orange, brown medians, A' in each color's darkest channel),
+        leftover (median per-pixel rms of the noise-scaled misfit, noise
+        units, 1 = noise only), err (median per-pixel error of gamma,
+        yellow, orange, brown)).
+    """
+    files = files or FILES_3I
+    _, _, d = data_3f(files)
+    X, smp = d["X"], d["sample"]
+    C, _ = neighbor_noise(files)
+    sig = np.sqrt(np.diag(C))
+    r = 10.0 ** -X
+    conc = conc_3i(files)
+    out = []
+    for g in floors:
+        ok = (r > g * 1.02 + 1e-12).all(1)
+        Ap, fac = floor_A(X, g), r / (r - g)
+        raw = {c: Ap[ok & (smp == REFS_3I[c])].mean(0) for c in COLORS}
+        S = np.column_stack([np.ones(X.shape[1])]
+                            + [raw[c] / raw[c].max() for c in COLORS])
+        strips = {}
+        for s in files:
+            sel = ok & (smp == s)
+            x, f = Ap[sel], fac[sel]
+            sp = sig * f
+            w = 1 / sp ** 2
+            G = np.einsum("pk,ki,kj->pij", w, S, S)
+            M = np.linalg.solve(G, np.einsum("ki,pk->pik", S, w))
+            a = np.einsum("pik,pk->pi", M, x)
+            left = np.sqrt((((x - a @ S.T) / sp) ** 2).mean(1))
+            Cp = C[None] * f[:, :, None] * f[:, None, :]
+            err = np.sqrt(np.einsum("pik,pkl,pil->pi", M, Cp, M))
+            strips[s] = dict(conc=conc[s],
+                             dropped=int((smp == s).sum() - sel.sum()),
+                             amounts=np.median(a, 0).tolist(),
+                             leftover=float(np.median(left)),
+                             err=np.median(err, 0).tolist())
+        out.append(dict(g=g, peak={c: float(raw[c].max()) for c in COLORS},
+                        strips=strips))
+    return out
+
+
+def strip_fits_3j(files=None, choices=CHOICES_3J):
+    """
+    Each strip's interior average list of A fitted with each choice of
+    references, weighted by 1 / neighbor noise squared.  Averaging over a
+    pad's ~900 pixels takes the per-pixel noise down far enough that a
+    misfit of a few thousandths of A shows; the whole-strip error from the
+    flat field and pre-image (3h) is about 0.002-0.004 A.
+
+    Returns:
+        list, one dict per choice: yellow, brown (reference strips; orange
+        is C1054), strips (sample -> amounts (gamma, yellow, orange,
+        brown), leftover rms over channels, A).
+    """
+    files = files or FILES_3I
+    _, _, d = data_3f(files)
+    X, smp = d["X"], d["sample"]
+    C, _ = neighbor_noise(files)
+    L = {s: X[smp == s].mean(0) for s in files}
+    out = []
+    for y, b in choices:
+        S = np.column_stack([np.ones(X.shape[1])] + [
+            L[k] / L[k].max() for k in (y, REFS_3I["orange"], b)])
+        M, _ = _wfit(S, C)
+        strips = {}
+        for s in files:
+            a = M @ L[s]
+            strips[s] = dict(amounts=a.tolist(), leftover=float(
+                np.sqrt(((L[s] - S @ a) ** 2).mean())))
+        out.append(dict(yellow=y, brown=b, strips=strips))
+    return out
+
+
+def inside_strip_3j(files=None, strips=("C1054", "C1056", "C1058", "C1055"),
+                    show=SHOW_3J):
+    """
+    Inside one strip, which channels darken together?  The interior pixels
+    are split into thirds by their photo_red.R A (the channel farthest from
+    the ceiling), and the mean A of each third is listed per channel.  If
+    the extra dye in the darker pixels were more of the strip's own color,
+    every channel would rise in proportion to the strip's own list.
+
+    Returns:
+        dict sample -> channel -> [low, middle, high third mean A].
+    """
+    files = files or FILES_3I
+    keep, _, d = data_3f(files)
+    names = [a1.cell_name(c) for c in keep]
+    ix = [names.index(c) for c in show]
+    pr = names.index("photo_red.R")
+    out = {}
+    for s in strips:
+        x = d["X"][d["sample"] == s]
+        third = np.digitize(x[:, pr], np.quantile(x[:, pr], [1 / 3, 2 / 3]))
+        out[s] = {c: [float(x[third == k, i].mean()) for k in range(3)]
+                  for c, i in zip(show, ix)}
+    return out
+
+
+def summarize_3j(scan, fits, inside):
+    """Print the 3j tables."""
+    print("Step 3j: reflected-light floor g; A' = -log10((r - g) / (1 - g))")
+    print("  per-pixel fit, refs yellow C1057 / orange C1054 / brown C1055: "
+          "median gamma, yellow, orange, brown; leftover (noise units)")
+    for row in scan:
+        print(f"  g = {row['g']:.3f}  (peaks " + ", ".join(
+            f"{c} {v:.2f}" for c, v in row["peak"].items()) + ")")
+        for s, r in row["strips"].items():
+            print(f"    {s} {r['conc']:>5g}  " + " ".join(
+                f"{v:+.3f}" for v in r["amounts"])
+                + f"  left {r['leftover']:.2f}"
+                + (f"  ({r['dropped']} px dropped)" if r["dropped"] else ""))
+    print("\n  pad averages, orange = C1054: amounts gamma, yellow, orange, "
+          "brown; leftover rms A x 1000")
+    for f in fits:
+        print(f"  yellow {f['yellow']}, brown {f['brown']}")
+        for s, r in f["strips"].items():
+            print(f"    {s}  " + " ".join(f"{v:+.3f}" for v in r["amounts"])
+                  + f"   {r['leftover'] * 1000:5.1f}")
+    print("\n  inside each strip, pixels in thirds by photo_red.R: mean A "
+          "low / middle / high")
+    for s, rows in inside.items():
+        print(f"  {s}")
+        for c, v in rows.items():
+            print(f"    {c:13s} " + " ".join(f"{x:.3f}" for x in v))
+
+
+ABOUT_3J = {
+    "what": "Step 3j: color_study.floor_scan_3j, strip_fits_3j, "
+            "inside_strip_3j on the seven 3i strips.",
+    "A'": "-log10((r - g) / (1 - g)), r = post / own pre-image lined up; "
+          "g = floor of undyed light, fraction of the dry pad; g = 0 is A",
+    "scan": "per floor g: peak (reference A' in its darkest channel); per "
+            "strip: amounts = median gamma, yellow, orange, brown (A' in "
+            "each color's darkest channel, refs C1057/C1054/C1055); "
+            "leftover = median per-pixel rms misfit, noise units; err = "
+            "median per-pixel error of the four amounts; dropped = pixels "
+            "with r < 1.02 g",
+    "fits": "pad-average lists fitted per reference choice (orange always "
+            "C1054): amounts gamma, yellow, orange, brown; leftover rms over "
+            "channels, A",
+    "inside": "per strip and channel: mean A of the interior pixels in the "
+              "low, middle, high third of photo_red.R A",
+}
+
+
 def _save(name, obj, about):
     """Write {"about": about, "rows": obj} to color_out/<name>.json."""
     OUT.mkdir(exist_ok=True)
@@ -2887,6 +3080,8 @@ def run():
             terminal; show_3i -> fig/color_3i_lists.png,
             color_3i_amounts.png, color_3i_maps.png, color_3i_channels.png
             (+ .txt)
+        3j  floor_scan_3j, strip_fits_3j, inside_strip_3j ->
+            color_out/floor_3j.json, terminal
     """
     if 0:
         _save("pairing", pairing_check(), ABOUT_PAIRING)
@@ -2937,13 +3132,18 @@ def run():
         res = generic_white_3h(refs=refs)
         _save("generic_white_3h", res, ABOUT_3H)
         summarize_3h(res)
-    if 1:   # 3i: seven strips 5-600 ug/L: count, fit, which channels
+    if 0:   # 3i: seven strips 5-600 ug/L: count, fit, which channels
         cnt, fit = count_3i(), fit_3i()
         rank = rank_3i(fit)
         _save("seven_strips_3i", dict(count=cnt, fit={k: v for k, v in
               fit.items() if k != "_fit"}, rank=rank), ABOUT_3I)
         summarize_3i(cnt, fit, rank)
         show_3i(cnt, fit, rank)
+    if 1:   # 3j: is the blue-end ceiling a floor of undyed light?
+        res = dict(scan=floor_scan_3j(), fits=strip_fits_3j(),
+                   inside=inside_strip_3j())
+        _save("floor_3j", res, ABOUT_3J)
+        summarize_3j(**res)
 
 
 if __name__ == "__main__":
