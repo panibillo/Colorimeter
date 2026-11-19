@@ -42,6 +42,9 @@ THE PARTS (each is a guarded block in `run()`)
     3h  `generic_white_3h`: Bill's question -- could strips without a full
         pre-image be divided by an average pre-image?  Measured on
         C1052-C1055 by using the other three strips' pre-images.
+    3i  `count_3i`, `fit_3i`, `rank_3i`: seven strips C1057 ... C1055
+        (5-600 ug/L, 2026-11-19): is there enough to tell yellow, orange
+        and brown apart, each weighted equally, and which channels matter?
 
 WORDS AND SYMBOLS
     R           a photo's reflectance at a pixel: the signal divided by
@@ -2363,6 +2366,472 @@ ABOUT_3H = {
 }
 
 
+# ── step 3i: seven strips, 5-600 ug/L ──────────────────────────────────
+#
+# THE QUESTION (Bill, 2026-11-19): with C1056-C1058 added, is there enough
+# data to tell yellow, orange and brown apart well -- each color's amount
+# counted equally -- and which LED-layer channels matter for that?  Not yet
+# a calibration to treatments.standard_conc, but is it on track for one?
+#
+# PARTS
+#   count   principal components on all 7 strips (as 3f), and each strip
+#           measured against the directions of the other six (as 3f-2).
+#   fit     three reference colors, yellow = the palest strip (C1057, the
+#           work plan's rule), orange = C1054, brown = the darkest (C1055).
+#           Each reference list is scaled so its darkest channel is 1, so
+#           every amount is in the same unit: A in that color's darkest
+#           channel.  An error of 0.01 then means the same A whichever
+#           color it is in -- the "equal weight" Bill asked for.
+#   noise   per-pixel noise of every channel, and how it is shared between
+#           channels, from the difference between each interior pixel and
+#           its right-hand neighbor.  Dye changes little over one pixel, so
+#           the difference holds camera noise and paper texture (twice
+#           their variance).  Independent of the fit.
+#   rank    channels removed one at a time, each time the one whose loss
+#           hurts the worst of the three colors least; once per channel and
+#           once per whole LED (capture time is spent per LED, not layer).
+
+#: The seven holder-H strips with full 9-LED pre-images, 4 photos per LED,
+#: in order of arsenic.  sample -> file.
+FILES_3I = {"C1057": "C1057", "C1052": "C1052", "C1053": "C1053",
+            "C1054": "C1054", "C1056": "C1056", "C1058": "C1058",
+            "C1055": "C1055"}
+#: Reference strips.  Yellow: the palest (lowest arsenic, work plan step
+#: 3); orange: C1054 (3g); brown: the darkest (highest arsenic).
+REFS_3I = {"yellow": "C1057", "orange": "C1054", "brown": "C1055"}
+COLORS = ("yellow", "orange", "brown")
+
+
+def conc_3i(files):
+    """Sample -> treatments.standard_conc (ug/L), via chain_samples."""
+    return {s: cs.concentration(s) for s in files}
+
+
+def count_3i(files=None):
+    """
+    The 3f count and the 3f-2 leave-one-out on all strips: all channels,
+    through zero, darkening kept, noise units.
+
+    Returns:
+        dict: channels, dropped, spread (directions 1-8, noise units
+        squared), leftover (strip -> k -> [median, LEFT_PCTL percentile]
+        after k = 3, 4 directions found on all strips), loo (strip -> k ->
+        median leftover of that strip against the directions found
+        without it), lists (strip -> its interior mean A per channel).
+    """
+    files = files or FILES_3I
+    keep, dropped, d = data_3f(files)
+    p = noise_pca(d["X"], d["sigma"], through_zero=True, remove_even=False)
+    lev = {}
+    for k in (3, 4):
+        left = leftover_after(p["Z"], p["dirs"], k, removed=0)
+        for s in files:
+            sel = d["sample"] == s
+            lev.setdefault(s, {})[k] = [float(np.median(left[sel])),
+                                        float(np.percentile(left[sel],
+                                                            LEFT_PCTL))]
+    loo = {r["left_out"]: {k: r["leftover"][k][r["left_out"]][0]
+                           for k in r["leftover"]}
+           for r in leave_one_out_3f(files, ks=(3, 4))}
+    lists = {s: d["X"][d["sample"] == s].mean(0).tolist() for s in files}
+    return dict(channels=[a1.cell_name(c) for c in keep], dropped=dropped,
+                spread=p["spread"][:8].tolist(), leftover=lev, loo=loo,
+                lists=lists)
+
+
+def neighbor_noise(files=None):
+    """
+    Per-pixel noise of every channel, and how it is shared between them,
+    from right-hand-neighbor differences.
+
+    For each strip, every pair of interior pixels side by side in a row:
+    D = A(row, col+1) - A(row, col), one list over the channels.  If both
+    pixels hold the same dye, D is the difference of two independent
+    noise draws, so its covariance is twice the noise covariance.
+
+    Returns:
+        C  array (channels, channels): noise covariance of one pixel's A,
+           A squared; its diagonal square-rooted is each channel's noise
+           (camera + texture), A.
+        n  number of neighbor pairs used.
+    """
+    files = files or FILES_3I
+    keep, _, d = data_3f(files)
+    D = []
+    for s, rr, cc in d["where"]:
+        Xs = d["X"][d["sample"] == s]              # (pixels, channels)
+        pos = {(r, c): i for i, (r, c) in enumerate(zip(rr, cc))}
+        pairs = [(i, pos[(r, c + 1)]) for i, (r, c) in
+                 enumerate(zip(rr, cc)) if (r, c + 1) in pos]
+        a, b = np.array(pairs).T
+        D.append(Xs[b] - Xs[a])
+    D = np.vstack(D)
+    return np.cov(D, rowvar=False) / 2, len(D)
+
+
+def _wfit(S, C):
+    """
+    Weighted unmixing matrix and its per-pixel errors.
+
+    Each channel's equation is weighted by 1 / its noise variance (the
+    diagonal of C), so a noisy channel counts less:
+        M = (S^T W S)^-1 S^T W,  W = diag(1 / C_kk).
+    The amounts' noise covariance is then M C M^T (C keeps the noise
+    shared between channels, e.g. texture seen by all layers of one LED).
+
+    Returns:
+        (M, err): M array (amounts, channels); err array (amounts,), the
+        per-pixel standard error of each amount (same unit as the
+        amounts).  (None, inf) if the channels cannot separate the
+        columns of S.
+    """
+    w = 1 / np.diag(C)
+    G = S.T @ (S * w[:, None])
+    if np.linalg.matrix_rank(G) < S.shape[1] or np.linalg.cond(G) > 1e10:
+        return None, np.full(S.shape[1], np.inf)
+    M = np.linalg.solve(G, S.T * w)
+    return M, np.sqrt(np.diag(M @ C @ M.T))
+
+
+def fit_3i(files=None):
+    """
+    Three reference colors on all strips, weighted by the neighbor noise.
+
+    Reference lists: interior mean A of REFS_3I's strips, each divided by
+    its own largest value, so 1 unit of a color = A of 1 in its darkest
+    channel.  S = [1 y o b].
+
+    Returns:
+        dict: channels; refs (color -> scaled list), peak (color -> the
+        reference strip's A in that color's darkest channel, and which
+        channel); noise_A (per channel, A); n_pairs; err_full (per-pixel
+        error of gamma, Y, O, B with every channel, A); strips (per strip:
+        conc, n, [median, 5th, 95th percentile] of gamma and each amount,
+        leftover rms over channels (A) median and 95th percentile, and the
+        mean amount over the interior); '_fit' (S, C, M, per-pixel amounts
+        and leftover) for the other 3i functions.
+    """
+    files = files or FILES_3I
+    keep, _, d = data_3f(files)
+    X, smp = d["X"], d["sample"]
+    names = [a1.cell_name(c) for c in keep]
+    raw = {c: X[smp == REFS_3I[c]].mean(0) for c in COLORS}
+    refs = {c: raw[c] / raw[c].max() for c in COLORS}
+    S = np.column_stack([np.ones(len(keep))] + [refs[c] for c in COLORS])
+    C, npairs = neighbor_noise(files)
+    M, err = _wfit(S, C)
+    amt = X @ M.T                                  # (pixels, 4)
+    left = np.sqrt(((X - amt @ S.T) ** 2).mean(1))
+    conc = conc_3i(files)
+    strips = {}
+    for s in files:
+        sel = smp == s
+        row = dict(conc=conc[s], n=int(sel.sum()))
+        for j, nm in enumerate(("gamma",) + COLORS):
+            v = amt[sel, j]
+            row[nm] = [float(np.median(v)), float(np.percentile(v, 5)),
+                       float(np.percentile(v, 95))]
+            row[f"{nm}_mean"] = float(v.mean())
+        row["leftover"] = [float(np.median(left[sel])),
+                           float(np.percentile(left[sel], LEFT_PCTL))]
+        strips[s] = row
+    return dict(channels=names,
+                refs={c: refs[c].tolist() for c in COLORS},
+                peak={c: [float(raw[c].max()), names[int(raw[c].argmax())]]
+                      for c in COLORS},
+                noise_A=np.sqrt(np.diag(C)).tolist(), n_pairs=npairs,
+                err_full=err.tolist(), strips=strips,
+                _fit=dict(S=S, C=C, M=M, amt=amt, left=left,
+                          where=d["where"], sample=smp, keep=keep))
+
+
+def rank_3i(fit):
+    """
+    Which channels matter, with the three colors weighted equally.
+
+    Backward removal: start with every channel; at each step try leaving
+    out each remaining channel (or whole LED), refit the weighted matrix
+    (`_wfit`), and drop the one that leaves the smallest WORST per-pixel
+    error among yellow, orange and brown.  Stop when the colors can no
+    longer be separated.
+
+    Returns:
+        dict 'channel' and 'led': each a list of steps, first = all kept:
+        removed (name or None), kept (names), err (per-pixel error of
+        yellow, orange, brown, A in each color's darkest channel), worst.
+    """
+    S, C, keep = fit["_fit"]["S"], fit["_fit"]["C"], fit["_fit"]["keep"]
+    names = [a1.cell_name(c) for c in keep]
+
+    def errs(idx):
+        _, e = _wfit(S[idx], C[np.ix_(idx, idx)])
+        return e[1:]
+
+    out = {}
+    for mode in ("channel", "led"):
+        if mode == "channel":
+            groups = {n: [i] for i, n in enumerate(names)}
+        else:
+            groups = {}
+            for i, c in enumerate(keep):
+                groups.setdefault(c[0], []).append(i)
+        cur = list(groups)
+        idx = lambda g: sorted(i for k in g for i in groups[k])
+        e = errs(idx(cur))
+        steps = [dict(removed=None, kept=list(cur), err=e.tolist(),
+                      worst=float(e.max()))]
+        while len(cur) > 1:
+            best = None
+            for k in cur:
+                trial = [x for x in cur if x != k]
+                e = errs(idx(trial))
+                if np.isfinite(e).all() and (best is None or
+                                             e.max() < best[1].max()):
+                    best = (k, e)
+            if best is None:
+                break
+            cur.remove(best[0])
+            steps.append(dict(removed=best[0], kept=list(cur),
+                              err=best[1].tolist(),
+                              worst=float(best[1].max())))
+        out[mode] = steps
+    return out
+
+
+def summarize_3i(cnt, fit, rank):
+    """Print the 3i tables."""
+    conc = conc_3i(FILES_3I)
+    print("Step 3i: " + ", ".join(f"{s} {conc[s]:g}" for s in FILES_3I)
+          + " ug/L")
+    print(f"  {len(cnt['channels'])} channels; dropped: "
+          + ", ".join(cnt["dropped"]))
+    print("  spread along directions 1-8 (all strips, darkening kept), noise "
+          "units squared: " + ", ".join(f"{v:.0f}" for v in cnt["spread"]))
+    print("  leftover per pixel, noise units, median: after 3 / after 4 "
+          "directions (all strips) | the strip against the other six's 3 / 4")
+    for s in FILES_3I:
+        lv, lo = cnt["leftover"][s], cnt["loo"][s]
+        print(f"    {s} ({conc[s]:>5g}): {lv[3][0]:5.2f} / {lv[4][0]:5.2f}"
+              f"   |  {lo[3]:6.2f} / {lo[4]:6.2f}")
+    print("\n  references (scaled so the darkest channel = 1): "
+          + "; ".join(f"{c} {REFS_3I[c]}, {fit['peak'][c][0]:.3f} A at "
+                      f"{fit['peak'][c][1]}" for c in COLORS))
+    print(f"  noise per pixel from {fit['n_pairs']} neighbor pairs, A: "
+          + ", ".join(f"{c} {v:.4f}" for c, v in zip(fit["channels"],
+                                                     fit["noise_A"])))
+    print("  per-pixel error with all channels, A (gamma, yellow, orange, "
+          "brown): " + ", ".join(f"{v:.4f}" for v in fit["err_full"]))
+    print("\n  amounts, A in each color's darkest channel: median [5th, 95th "
+          "percentile] over interior pixels; leftover rms A median (95th)")
+    for s, r in fit["strips"].items():
+        print(f"    {s} {r['conc']:>5g}: " + "  ".join(
+            f"{nm} {r[nm][0]:+.3f} [{r[nm][1]:+.3f},{r[nm][2]:+.3f}]"
+            for nm in ("gamma",) + COLORS)
+            + f"  left {r['leftover'][0]:.4f} ({r['leftover'][1]:.4f})")
+    for mode in ("led", "channel"):
+        print(f"\n  backward removal by {mode}: removed -> per-pixel error "
+              "yellow / orange / brown, A (worst)")
+        for st in rank[mode]:
+            e = st["err"]
+            print(f"    {str(st['removed']):16s} {len(st['kept']):2d} kept: "
+                  f"{e[0]:.4f} / {e[1]:.4f} / {e[2]:.4f}  ({st['worst']:.4f})")
+        print(f"    last kept: {rank[mode][-1]['kept']}")
+
+
+def show_3i(cnt, fit, rank, files=None, savefig=True):
+    """
+    Step 3i figures (each with NOTE_3I beside it as .txt):
+      fig/color_3i_lists.png: every strip's interior mean A per channel,
+          and the same scaled to largest = 1.
+      fig/color_3i_amounts.png: yellow, orange and brown amounts and the
+          leftover per strip against standard_conc (log scale).
+      fig/color_3i_maps.png: per strip the plain picture, the three
+          amounts, gamma and the leftover.
+      fig/color_3i_channels.png: per-pixel error of each color as
+          channels (top) or whole LEDs (bottom) are removed.
+    """
+    import matplotlib.pyplot as plt
+    files = files or FILES_3I
+    FIG.mkdir(exist_ok=True)
+    conc = conc_3i(files)
+    strips = list(files)
+    ccol = {"yellow": "goldenrod", "orange": "darkorange",
+            "brown": "saddlebrown"}
+    shade = plt.cm.viridis(np.linspace(0, 0.9, len(strips)))
+    saved = []
+    # 1. lists
+    ch = cnt["channels"]
+    x = np.arange(len(ch))
+    fig, axs = plt.subplots(2, 1, figsize=(11, 7), sharex=True)
+    for s, col in zip(strips, shade):
+        v = np.array(cnt["lists"][s])
+        axs[0].plot(x, v, "o-", ms=3, color=col, label=f"{s} {conc[s]:g} ug/L")
+        axs[1].plot(x, v / v.max(), "o-", ms=3, color=col)
+    for ax in axs:
+        for j in range(1, len(ch)):
+            if ch[j].split(".")[0] != ch[j - 1].split(".")[0]:
+                ax.axvline(j - 0.5, color="gray", lw=0.5)
+        ax.grid(alpha=0.3)
+    axs[0].legend(fontsize=8)
+    axs[0].set_ylabel("A, interior mean\n(bigger = darker)")
+    axs[1].set_ylabel("A scaled to\nlargest = 1")
+    axs[1].set_xticks(x)
+    axs[1].set_xticklabels(ch, rotation=70, fontsize=8)
+    fig.suptitle("Step 3i: each strip's average color, post vs own "
+                 "pre-image, A per channel", fontsize=10)
+    fig.tight_layout()
+    saved.append(("color_3i_lists", fig))
+    # 2. amounts against concentration
+    cx = np.array([conc[s] for s in strips])
+    fig, axs = plt.subplots(4, 1, figsize=(7, 10), sharex=True)
+    for ax, c in zip(axs, COLORS):
+        md = np.array([fit["strips"][s][c][0] for s in strips])
+        lo = np.array([fit["strips"][s][c][1] for s in strips])
+        hi = np.array([fit["strips"][s][c][2] for s in strips])
+        ax.errorbar(cx, md, yerr=[md - lo, hi - md], fmt="o-",
+                    color=ccol[c], capsize=3)
+        ax.axhline(0, color="k", lw=0.6)
+        ax.set_ylabel(f"{c}, A at its\ndarkest channel", fontsize=9)
+        ax.grid(alpha=0.3, which="both")
+    lv = np.array([fit["strips"][s]["leftover"][0] for s in strips])
+    axs[3].plot(cx, lv, "ko-")
+    axs[3].set_ylabel("leftover, rms\nover channels, A", fontsize=9)
+    axs[3].grid(alpha=0.3, which="both")
+    axs[3].set_xscale("log")
+    axs[3].set_xlabel("treatments.standard_conc, ug/L (log scale)")
+    for s, xv in zip(strips, cx):
+        axs[0].annotate(s, (xv, fit["strips"][s]["yellow"][2]), fontsize=7,
+                        ha="center", va="bottom")
+    fig.suptitle("Step 3i: amounts per strip, interior median with 5th-95th "
+                 "percentile bars", fontsize=10)
+    fig.tight_layout()
+    saved.append(("color_3i_amounts", fig))
+    # 3. maps
+    F = fit["_fit"]
+    run = {"_maps": (F["where"], F["sample"], None, None)}
+    rows = [("yellow, A", F["amt"][:, 1], (0, 0.8), "magma"),
+            ("orange, A", F["amt"][:, 2], (0, 0.8), "magma"),
+            ("brown, A", F["amt"][:, 3], (0, 0.8), "magma"),
+            ("gamma, A", F["amt"][:, 0], (-0.05, 0.05), "RdBu_r"),
+            ("leftover, A", F["left"], (0, 0.03), "magma")]
+    fig, axs = plt.subplots(len(rows) + 1, len(strips),
+                            figsize=(2.1 * len(strips) + 1.5,
+                                     2.0 * (len(rows) + 1)), squeeze=False)
+    for j, s in enumerate(strips):
+        axs[0, j].imshow(true_color(files[s]))
+        _pad_axes(axs[0, j], files[s])
+        axs[0, j].set_title(f"{s} post\n{conc[s]:g} ug/L", fontsize=9)
+    axs[0, 0].set_ylabel("white LED\n(for the eye)", fontsize=9)
+    for i, (lab, vals, (lo_, hi_), cmap) in enumerate(rows, start=1):
+        maps = _strip_maps(run, files, vals)
+        for j, s in enumerate(strips):
+            im = axs[i, j].imshow(maps[s], cmap=cmap, vmin=lo_, vmax=hi_)
+            _pad_axes(axs[i, j], files[s])
+        axs[i, 0].set_ylabel(lab, fontsize=8)
+        fig.colorbar(im, ax=list(axs[i]), fraction=0.02, pad=0.01)
+    fig.suptitle("Step 3i: amounts of yellow (ref C1057), orange (ref C1054) "
+                 "and brown (ref C1055), A in each color's darkest channel",
+                 fontsize=10)
+    saved.append(("color_3i_maps", fig))
+    # 4. channel removal
+    fig, axs = plt.subplots(2, 1, figsize=(11, 9))
+    for ax, mode in zip(axs, ("channel", "led")):
+        st = rank[mode]
+        n = np.arange(len(st))
+        E = np.array([s_["err"] for s_ in st])
+        for j, c in enumerate(COLORS):
+            ax.semilogy(n, E[:, j], "o-", color=ccol[c], label=c)
+        ax.set_xticks(n)
+        ax.set_xticklabels(["(all)"] + [f"-{s_['removed']}" for s_ in st[1:]],
+                           rotation=70, fontsize=8)
+        ax.set_ylabel("per-pixel error,\nA (log scale)")
+        ax.set_title(f"removing one {'channel' if mode == 'channel' else 'whole LED'}"
+                     " at a time, the one that hurts the worst color least; "
+                     f"last kept: {', '.join(st[-1]['kept'])}", fontsize=9)
+        ax.grid(alpha=0.3, which="both")
+        ax.legend(fontsize=8)
+    fig.suptitle("Step 3i: which channels matter (the three colors weighted "
+                 "equally)", fontsize=10)
+    fig.tight_layout()
+    saved.append(("color_3i_channels", fig))
+    a1.close_all()
+    if savefig:
+        for name, f in saved:
+            out = FIG / f"{name}.png"
+            f.savefig(out, dpi=100)
+            out.with_suffix(".txt").write_text(NOTE_3I)
+            print(f"fig saved to {out}")
+
+
+NOTE_3I = """\
+color_3i_*.png -- step 3i, seven strips from 5 to 600 ug/L (made by
+color_study.py, count_3i, fit_3i, rank_3i and show_3i)
+
+Strips (holder H, 9-LED pre-images, 4 photos per LED; arsenic from
+treatments.standard_conc): C1057 5, C1052 12.8, C1053 20.1, C1054 40,
+C1056 80, C1058 160, C1055 600 ug/L.  Interior pad pixels only (8 or more
+layer pixels from every edge).
+
+A (absorbance) = -log10(post-image / the strip's own pre-image lined up),
+per channel (LED . camera layer).  Bigger = darker; 0 = no change.
+
+Reference colors: the interior average of yellow = C1057 (palest),
+orange = C1054, brown = C1055 (darkest), each scaled so its darkest
+channel is 1.  So every amount is in one unit: the A that color gives in
+its own darkest channel.  An amount of 0.30 yellow means "as much yellow as
+makes A = 0.30 in yellow's darkest channel".  gamma is an even darkening
+(the same A in every channel).
+
+Each pixel is split into gamma + the three amounts with one matrix,
+weighting each channel by 1 / its noise variance.  Noise per channel comes
+from the difference between each pixel and its right-hand neighbor (dye
+changes little over one pixel; that difference holds camera noise and paper
+texture, twice their variance).
+
+color_3i_lists.png: each strip's average A per channel (top) and the same
+scaled to largest = 1 (bottom), colored from lowest arsenic (purple) to
+highest (yellow-green).  LEDs run from violet (shortest wavelength) to
+photo_red (longest); gray lines separate LEDs.
+
+color_3i_amounts.png: x axis, standard_conc, log scale.  Top three panels:
+each color's amount per strip (median over interior pixels, bars from the
+5th to the 95th percentile, i.e. the spread over the pad, not an error of
+the median).  Bottom: the leftover, root mean square over the channels of
+what the fit cannot describe, A (camera noise about 0.004 A, paper
+texture 0.006-0.008 A).
+
+color_3i_maps.png: columns = strips; rows = a plain white-LED picture (for
+the eye only), yellow, orange, brown (A, 0-0.8), gamma (A, -0.05 to
++0.05), leftover (A, 0-0.03).
+
+color_3i_channels.png: how the per-pixel error of each amount (A, log
+scale) grows as channels are removed.  Each step removes the channel (top)
+or the whole LED (bottom) whose loss raises the WORST of the three colors'
+errors the least.  The error comes from the neighbor noise carried through
+the matrix (it includes noise shared between channels, such as texture
+seen by all four layers of one LED).  Per pixel: a pad average over about
+900 pixels is far less noisy, but texture is not fully independent from
+pixel to pixel.
+"""
+
+ABOUT_3I = {
+    "what": "Step 3i: color_study.count_3i, fit_3i, rank_3i on C1057, "
+            "C1052, C1053, C1054, C1056, C1058, C1055.",
+    "A": "-log10(post / own pre-image lined up), bigger = darker",
+    "amounts": "A in each color's darkest channel (reference lists scaled "
+               "to max 1); refs yellow C1057, orange C1054, brown C1055",
+    "count": "spread (noise units squared), leftover after k directions "
+             "(noise units, 1 = camera noise), loo = strip against the "
+             "other six strips' directions",
+    "noise_A": "per-pixel noise per channel from right-neighbor "
+               "differences, A",
+    "err_full": "per-pixel error of gamma, yellow, orange, brown with "
+                "all channels, A",
+    "rank": "backward removal steps: removed, kept, err (yellow, orange, "
+            "brown per-pixel error, A), worst",
+}
+
+
 def _save(name, obj, about):
     """Write {"about": about, "rows": obj} to color_out/<name>.json."""
     OUT.mkdir(exist_ok=True)
@@ -2414,6 +2883,10 @@ def run():
         3g  three_refs_3g -> color_out/three_refs_3g.json, terminal
             show_3g -> fig/color_3g_refs.png, color_3g_maps.png (+ .txt)
         3h  generic_white_3h -> color_out/generic_white_3h.json, terminal
+        3i  count_3i, fit_3i, rank_3i -> color_out/seven_strips_3i.json,
+            terminal; show_3i -> fig/color_3i_lists.png,
+            color_3i_amounts.png, color_3i_maps.png, color_3i_channels.png
+            (+ .txt)
     """
     if 0:
         _save("pairing", pairing_check(), ABOUT_PAIRING)
@@ -2448,22 +2921,29 @@ def run():
         _save("color_count_3f", _json_ready_3f(res), ABOUT_3F)
         summarize_3f(res)
         show_3f(res)
-    if 1:   # 3f-2: the directions with one strip left out
+    if 0:   # 3f-2: the directions with one strip left out
         res = leave_one_out_3f()
         _save("leave_one_out_3f", res, ABOUT_3F2)
         summarize_leave_one_out(res)
-    if 1:   # 3g: three reference colors (yellow C1052, orange C1054,
+    if 0:   # 3g: three reference colors (yellow C1052, orange C1054,
             # brown C1055)
         res = three_refs_3g()
         _save("three_refs_3g", {k: v for k, v in res.items()
                                 if k != "_maps"}, ABOUT_3G)
         summarize_3g(res)
         show_3g(res)
-    if 1:   # 3h: would a generic (average) pre-image do?
+    if 0:   # 3h: would a generic (average) pre-image do?
         refs = _load("three_refs_3g")
         res = generic_white_3h(refs=refs)
         _save("generic_white_3h", res, ABOUT_3H)
         summarize_3h(res)
+    if 1:   # 3i: seven strips 5-600 ug/L: count, fit, which channels
+        cnt, fit = count_3i(), fit_3i()
+        rank = rank_3i(fit)
+        _save("seven_strips_3i", dict(count=cnt, fit={k: v for k, v in
+              fit.items() if k != "_fit"}, rank=rank), ABOUT_3I)
+        summarize_3i(cnt, fit, rank)
+        show_3i(cnt, fit, rank)
 
 
 if __name__ == "__main__":

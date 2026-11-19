@@ -1,0 +1,48 @@
+color_3i_*.png -- step 3i, seven strips from 5 to 600 ug/L (made by
+color_study.py, count_3i, fit_3i, rank_3i and show_3i)
+
+Strips (holder H, 9-LED pre-images, 4 photos per LED; arsenic from
+treatments.standard_conc): C1057 5, C1052 12.8, C1053 20.1, C1054 40,
+C1056 80, C1058 160, C1055 600 ug/L.  Interior pad pixels only (8 or more
+layer pixels from every edge).
+
+A (absorbance) = -log10(post-image / the strip's own pre-image lined up),
+per channel (LED . camera layer).  Bigger = darker; 0 = no change.
+
+Reference colors: the interior average of yellow = C1057 (palest),
+orange = C1054, brown = C1055 (darkest), each scaled so its darkest
+channel is 1.  So every amount is in one unit: the A that color gives in
+its own darkest channel.  An amount of 0.30 yellow means "as much yellow as
+makes A = 0.30 in yellow's darkest channel".  gamma is an even darkening
+(the same A in every channel).
+
+Each pixel is split into gamma + the three amounts with one matrix,
+weighting each channel by 1 / its noise variance.  Noise per channel comes
+from the difference between each pixel and its right-hand neighbor (dye
+changes little over one pixel; that difference holds camera noise and paper
+texture, twice their variance).
+
+color_3i_lists.png: each strip's average A per channel (top) and the same
+scaled to largest = 1 (bottom), colored from lowest arsenic (purple) to
+highest (yellow-green).  LEDs run from violet (shortest wavelength) to
+photo_red (longest); gray lines separate LEDs.
+
+color_3i_amounts.png: x axis, standard_conc, log scale.  Top three panels:
+each color's amount per strip (median over interior pixels, bars from the
+5th to the 95th percentile, i.e. the spread over the pad, not an error of
+the median).  Bottom: the leftover, root mean square over the channels of
+what the fit cannot describe, A (camera noise about 0.004 A, paper
+texture 0.006-0.008 A).
+
+color_3i_maps.png: columns = strips; rows = a plain white-LED picture (for
+the eye only), yellow, orange, brown (A, 0-0.8), gamma (A, -0.05 to
++0.05), leftover (A, 0-0.03).
+
+color_3i_channels.png: how the per-pixel error of each amount (A, log
+scale) grows as channels are removed.  Each step removes the channel (top)
+or the whole LED (bottom) whose loss raises the WORST of the three colors'
+errors the least.  The error comes from the neighbor noise carried through
+the matrix (it includes noise shared between channels, such as texture
+seen by all four layers of one LED).  Per pixel: a pad average over about
+900 pixels is far less noisy, but texture is not fully independent from
+pixel to pixel.
