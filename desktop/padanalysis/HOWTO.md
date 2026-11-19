@@ -578,12 +578,12 @@ already pulled to the desktop instead of fetching one with scp:
 
 | mode | when |
 |---|---|
-| `upsert` | match on a natural key (`samp_no COLLATE NOCASE` for `samples`); other local rows untouched.  The old behaviour, now explicit |
-| `mirror` | replace the whole local table from the remote, preserving `rowid`, in one transaction.  What `roi`, `exposure`, `layermodels` and `colorcard` need, since they are append-only history keyed by `rowid` and a per-row upsert would leave stale `active=1` rows behind |
+| `keyed` | any table with a natural key, read from its schema (`samp_no COLLATE NOCASE` for `samples` and `treatments`).  Pi-only rows added, desktop-only rows kept; differing fields listed with a suggestion (the side with a value, else the desktop's) and asked about: apply suggestions, review each, skip, quit |
+| `mirror` | replace the whole local table from the remote, preserving `rowid`, in one transaction.  The default for tables without a natural key (`roi`, `exposure`, `layermodels`, `config`, logs), since they are append-only history keyed by `rowid` and a per-row copy would leave stale `active=1` rows behind |
 
-Each table has a default mode; `--mode` overrides it.  Changes are made in a
+The mode comes from the schema; `--mode` overrides it.  Changes are made in a
 staging copy (`<db>.merging`) and swapped in only after an integrity check and
-a yes (`--yes` skips the question).  The live database is first backed up to
+a yes (`--yes` takes every suggestion and skips the questions).  The live database is first backed up to
 `<db>.bak-<YYYY-MM-DD-HHMM>`, never overwriting an older backup, unless
 `--no-backup`.  The run refuses to start while the Colorimeter program is
 running or a `-journal` file sits beside the database, and it won't write if

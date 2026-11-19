@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Unit tests for desktop/merge_pi_db.py: the safety layer (step 1) and the
-schema comparison (step 2).
+Unit tests for desktop/merge_pi_db.py: the safety layer (step 1), the
+schema comparison (step 2) and keyed tables (step 3).
 
 What these tests hold the script to: the live database is written only by a
 single os.replace of a checked staging copy, after a yes, with a backup that
@@ -12,6 +12,12 @@ no staging copy left behind.
 The schema tests check that what the Pi has and the desktop lacks (a table,
 a column, an index) is found from the databases themselves and added only
 with the user's say-so, and that skipping or quitting undoes it.
+
+The keyed-table tests check that rows are matched on the key the schema
+declares (with its collation, never the rowid), that a field recorded on the
+desktop is never overwritten unless chosen, and that each choice (apply the
+suggestions, review, Pi / desktop for all the rest, skip, quit) does what it
+says.
 
 The databases are tiny `samples` tables made in a temporary folder.  The
 check for a running Colorimeter program is replaced by a stub, so a program
@@ -65,6 +71,15 @@ def read_samples(path: Path) -> dict[str, str]:
         con.close()
 
 
+#: Start of the final question, before the live db is replaced.
+WRITE_PROMPT = "Write these changes"
+
+
+def yes_to_everything(prompt: str) -> str:
+    """Apply every step ('a') and say yes to writing."""
+    return "y" if WRITE_PROMPT in prompt else "a"
+
+
 class MergeSafetyTest(unittest.TestCase):
     """End-to-end runs of main() against a pulled copy (--from-file)."""
 
@@ -82,10 +97,11 @@ class MergeSafetyTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def run_main(self, *extra, ask=lambda prompt: "y"):
+    def run_main(self, *extra, ask=None):
         """main() on the test dbs, output captured; returns the exit status."""
         argv = ["--from-file", str(self.pi), "--local-db", str(self.live),
                 *extra]
+        ask = ask or yes_to_everything
         with contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             status = merge.main(argv, ask=ask)
@@ -142,7 +158,7 @@ class MergeSafetyTest(unittest.TestCase):
     # ── stopping without writing ──────────────────────────────────────────
 
     def test_no_answer_writes_nothing(self):
-        self.assertEqual(self.run_main("C2", ask=lambda p: "n"), 1)
+        self.assertEqual(self.run_main("C2", ask=Answers("a", "n")), 1)
         self.assert_live_untouched()
 
     def test_end_of_input_counts_as_no(self):
@@ -161,6 +177,8 @@ class MergeSafetyTest(unittest.TestCase):
 
     def test_live_changed_meanwhile_is_not_overwritten(self):
         def ask(prompt):
+            if WRITE_PROMPT not in prompt:
+                return "a"
             con = sqlite3.connect(self.live)
             con.execute("INSERT INTO samples (samp_no) VALUES ('C9')")
             con.commit()
@@ -297,7 +315,7 @@ class SchemaStepTest(unittest.TestCase):
         self.assertIn("index `ix_samples_holder`", text[2])  # then indexes
 
     def test_apply_all_adds_column_and_copies_into_it(self):
-        ask = Answers("a", "y")
+        ask = Answers("a", "a", "y")
         self.assertEqual(self.run_main("C2", ask=ask), 0)
         self.assertIn("holder", columns(self.live, "samples"))
         self.assertEqual(self.holder_of("C2"), "H1")
@@ -307,7 +325,7 @@ class SchemaStepTest(unittest.TestCase):
         self.assertNotIn("newlog", self.stdout)
 
     def test_column_keeps_its_collation(self):
-        self.run_main("C2", ask=Answers("a", "y"))
+        self.run_main("C2", ask=Answers("a", "a", "y"))
         con = sqlite3.connect(self.live)
         n = con.execute("SELECT COUNT(*) FROM samples "
                         "WHERE holder = 'h1'").fetchone()[0]
@@ -316,14 +334,14 @@ class SchemaStepTest(unittest.TestCase):
 
     def test_review_and_decline_the_column(self):
         # column: no; index: no (it needs the column); then write.
-        ask = Answers("r", "n", "n", "y")
+        ask = Answers("r", "n", "n", "a", "y")
         self.assertEqual(self.run_main("C2", ask=ask), 0)
         self.assertNotIn("holder", columns(self.live, "samples"))
         self.assertEqual(read_samples(self.live), {"C1": "12.8", "C2": "40"})
         self.assertIn("left out, so not copied: holder", self.stdout)
 
     def test_skip_mid_review_undoes_the_step(self):
-        ask = Answers("r", "y", "s", "y")       # column yes, then skip step
+        ask = Answers("r", "y", "s", "a", "y")  # column yes, then skip step
         self.assertEqual(self.run_main("C2", ask=ask), 0)
         self.assertNotIn("holder", columns(self.live, "samples"))
         self.assertNotIn("ix_samples_holder", self.indexes())
@@ -372,7 +390,7 @@ class SchemaStepTest(unittest.TestCase):
             DROP TABLE old;
         """)
         con.close()
-        self.assertEqual(self.run_main("C2", ask=Answers("a", "y")), 0)
+        self.assertEqual(self.run_main("C2", ask=Answers("a", "a", "y")), 0)
         self.assertIn("couldn't add the column", self.stdout)
         self.assertNotIn("batch", columns(self.live, "samples"))
         self.assertIn("holder", columns(self.live, "samples"))
@@ -384,7 +402,8 @@ class SchemaStepTest(unittest.TestCase):
 
     def test_version_mismatch_continue(self):
         user_version(self.pi, 3)
-        self.assertEqual(self.run_main("C2", ask=Answers("c", "a", "y")), 0)
+        self.assertEqual(self.run_main("C2", ask=Answers("c", "a", "a", "y")),
+                         0)
         self.assertIn("holder", columns(self.live, "samples"))
 
     def test_desktop_only_column_is_a_note_not_a_question(self):
@@ -395,6 +414,230 @@ class SchemaStepTest(unittest.TestCase):
         con.close()
         self.run_main("C2", "--dry-run", ask=Answers())
         self.assertIn("`samples.cap_style` is only on the desktop", self.stdout)
+
+
+def make_keyed_dbs(folder: Path) -> tuple[Path, Path]:
+    """
+    A desktop db and a Pi db whose `samples` rows differ in every way a
+    keyed merge has to handle.
+
+    Desktop: C1 12.8 | C2 (empty) | C3 x | C5 '' | X1 (desktop only),
+             plus a desktop-only column cap_style.
+    Pi:      c1 12.8 (key in lower case) | C2 40 | C3 y | C4 5 (new) |
+             C5 NULL (NULL vs '': no difference).
+    """
+    live = folder / "colorimeter.sqlite"
+    con = sqlite3.connect(live)
+    con.execute(_SCHEMA)
+    con.execute("ALTER TABLE samples ADD COLUMN cap_style TEXT")
+    con.executemany(
+        "INSERT INTO samples (rowid, samp_no, manual_read, cap_style) "
+        "VALUES (?, ?, ?, ?)",
+        [(10, "C1", "12.8", "H1"), (11, "C2", None, "H1"),
+         (12, "C3", "x", "H1"), (13, "C5", "", "H1"), (14, "X1", "1", None)])
+    con.commit()
+    con.close()
+    pi = folder / "pi_copy"
+    con = sqlite3.connect(pi)
+    con.execute(_SCHEMA)
+    con.executemany(            # rowids deliberately clash with the desktop's
+        "INSERT INTO samples (rowid, samp_no, manual_read) VALUES (?, ?, ?)",
+        [(10, "c1", "12.8"), (11, "C3", "y"), (12, "C2", "40"),
+         (13, "C4", "5"), (14, "C5", None)])
+    con.commit()
+    con.close()
+    return live, pi
+
+
+class KeyedTableTest(unittest.TestCase):
+    """`samples` merged on samp_no, field by field."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+        self.live, self.pi = make_keyed_dbs(self.dir)
+        self.live_bytes = self.live.read_bytes()
+        patcher = mock.patch.object(merge, "running_app_processes",
+                                    return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def run_main(self, *extra, ask):
+        argv = ["--from-file", str(self.pi), "--local-db", str(self.live),
+                *extra]
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            status = merge.main(argv, ask=ask)
+        self.stdout, self.stderr = out.getvalue(), err.getvalue()
+        return status
+
+    def plan(self, wanted=()):
+        rcon, lcon = sqlite3.connect(self.pi), sqlite3.connect(self.live)
+        try:
+            kind, key = merge.table_kind(rcon, lcon, "samples")
+            cols, _, local_only = merge.shared_columns(rcon, lcon, "samples")
+            return kind, merge.plan_keyed(rcon, lcon, "samples", key, cols,
+                                          local_only, list(wanted))
+        finally:
+            rcon.close()
+            lcon.close()
+
+    def test_plan(self):
+        kind, plan = self.plan()
+        self.assertEqual(kind, "keyed")
+        self.assertEqual(plan.key.columns, ("samp_no",))
+        self.assertEqual([plan.label(r) for r in plan.inserts], ["C4"])
+        self.assertEqual(plan.same, 2)                  # c1 = C1; C5 NULL = ''
+        self.assertEqual(plan.local_only, ["X1"])
+        found = {(d.label, d.column, d.suggest) for d in plan.diffs}
+        self.assertEqual(found, {("C2", "manual_read", "p"),    # fills blank
+                                 ("C3", "manual_read", "l")})   # real conflict
+
+    def test_apply_suggestions(self):
+        self.assertEqual(self.run_main(ask=Answers("a", "y")), 0)
+        self.assertEqual(read_samples(self.live),
+                         {"C1": "12.8", "C2": "40", "C3": "x", "C4": "5",
+                          "C5": "", "X1": "1"})
+        con = sqlite3.connect(self.live)
+        rows = dict(con.execute("SELECT samp_no, cap_style FROM samples"))
+        con.close()
+        self.assertEqual(rows["C1"], "H1")              # desktop-only kept
+        self.assertIsNone(rows["C4"])                   # new row: empty
+        self.assertIn("have no cap_style", self.stdout)
+
+    def test_review_each(self):
+        # C2: keep the desktop's empty field; C3: take the Pi's.
+        self.assertEqual(self.run_main(ask=Answers("r", "l", "p", "y")), 0)
+        got = read_samples(self.live)
+        self.assertIsNone(got["C2"])
+        self.assertEqual(got["C3"], "y")
+
+    def test_pi_for_all_the_rest(self):
+        self.assertEqual(self.run_main(ask=Answers("r", "P", "y")), 0)
+        got = read_samples(self.live)
+        self.assertEqual((got["C2"], got["C3"]), ("40", "y"))
+
+    def test_enter_takes_the_suggestion(self):
+        self.assertEqual(self.run_main(ask=Answers("r", "", "", "y")), 0)
+        got = read_samples(self.live)
+        self.assertEqual((got["C2"], got["C3"]), ("40", "x"))
+
+    def test_skip_table_writes_nothing(self):
+        self.assertEqual(self.run_main(ask=Answers("s")), 0)
+        self.assertIn("Nothing changed", self.stdout)
+        self.assertEqual(self.live.read_bytes(), self.live_bytes)
+
+    def test_skip_during_review_writes_nothing(self):
+        self.assertEqual(self.run_main(ask=Answers("r", "p", "s")), 0)
+        self.assertEqual(self.live.read_bytes(), self.live_bytes)
+
+    def test_quit_during_review(self):
+        self.assertEqual(self.run_main(ask=Answers("r", "q")), 1)
+        self.assertEqual(self.live.read_bytes(), self.live_bytes)
+        self.assertEqual(list(self.dir.glob("*.merging*")), [])
+
+    def test_named_keys_only(self):
+        self.assertEqual(self.run_main("c4", "C3", "C9", ask=Answers("a", "y")),
+                         0)
+        self.assertIn("C9: not on the Pi", self.stdout)
+        got = read_samples(self.live)
+        self.assertEqual(got["C4"], "5")
+        self.assertIsNone(got["C2"])        # not named, so not touched
+        self.assertEqual(got["C3"], "x")    # named: suggestion keeps desktop
+
+    def test_yes_takes_suggestions_without_asking(self):
+        def ask(prompt):
+            raise AssertionError("asked despite --yes")
+        self.assertEqual(self.run_main("--yes", ask=ask), 0)
+        got = read_samples(self.live)
+        self.assertEqual((got["C2"], got["C3"], got["C4"]), ("40", "x", "5"))
+
+    def test_dry_run_lists_and_asks_nothing(self):
+        self.assertEqual(self.run_main("--dry-run", ask=Answers()), 0)
+        self.assertIn("1 to add, 2 the same, 2 differing", self.stdout)
+        self.assertIn("C3 manual_read", self.stdout)
+        self.assertEqual(self.live.read_bytes(), self.live_bytes)
+
+    def test_refused_row_is_reported_and_others_kept(self):
+        # A second UNIQUE column on both sides: the Pi's new C4 collides
+        # with desktop C1 on it.
+        for path, values in ((self.live, {"C1": "k1"}),
+                             (self.pi, {"c1": "k0", "C4": "k1"})):
+            con = sqlite3.connect(path)
+            con.execute("ALTER TABLE samples ADD COLUMN tag TEXT")
+            con.execute("CREATE UNIQUE INDEX ux_tag ON samples (tag)")
+            con.executemany("UPDATE samples SET tag = ? WHERE samp_no = ?",
+                            [(v, k) for k, v in values.items()])
+            con.commit()
+            con.close()
+        # Questions in key order: C1 tag (keep k1), C2, C3 (take the Pi's).
+        self.assertEqual(self.run_main(ask=Answers("r", "l", "p", "p", "y")),
+                         0)
+        self.assertIn("couldn't add C4", self.stdout)
+        got = read_samples(self.live)
+        self.assertNotIn("C4", got)
+        self.assertEqual((got["C2"], got["C3"]), ("40", "y"))
+
+    def test_many_column_key_refuses_named_keys(self):
+        for path in (self.live, self.pi):
+            con = sqlite3.connect(path)
+            con.execute("CREATE TABLE cells (a TEXT, b TEXT, v REAL, "
+                        "UNIQUE (a, b))")
+            con.close()
+        status = self.run_main("--table", "cells", "x", ask=Answers())
+        self.assertEqual(status, 1)
+        self.assertIn("one-column key", self.stderr)
+
+
+class TableKindTest(unittest.TestCase):
+    """table_kind reads how to merge a table from its schema alone."""
+
+    CASES = {
+        "keyed": "CREATE TABLE t (rowid INTEGER PRIMARY KEY, "
+                 "code TEXT UNIQUE, active INTEGER)",
+        "keyed2": "CREATE TABLE t (samp_no TEXT, section TEXT, v REAL, "
+                  "PRIMARY KEY (samp_no, section))",
+        "settings": "CREATE TABLE t (role TEXT, name TEXT, value TEXT, "
+                    "active INTEGER, UNIQUE (role, name, value)); "
+                    "CREATE UNIQUE INDEX ux ON t (role, name) "
+                    "WHERE active = 1",
+        "versioned": "CREATE TABLE t (rowid INTEGER PRIMARY KEY, led TEXT, "
+                     "active INTEGER); CREATE UNIQUE INDEX ux "
+                     "ON t (led, active)",
+        "other": "CREATE TABLE t (rowid INTEGER PRIMARY KEY, note TEXT)",
+    }
+
+    def kind(self, ddl):
+        con = sqlite3.connect(":memory:")
+        con.executescript(ddl)
+        try:
+            return merge.table_kind(con, con, "t")
+        finally:
+            con.close()
+
+    def test_kinds(self):
+        for expected, ddl in self.CASES.items():
+            with self.subTest(expected):
+                kind, key = self.kind(ddl)
+                self.assertEqual(kind, expected.rstrip("2"))
+        self.assertEqual(self.kind(self.CASES["keyed2"])[1].columns,
+                         ("samp_no", "section"))
+
+    def test_key_must_be_on_both_sides(self):
+        pi = sqlite3.connect(":memory:")
+        pi.execute("CREATE TABLE t (code TEXT, active INTEGER)")
+        desk = sqlite3.connect(":memory:")
+        desk.execute("CREATE TABLE t (code TEXT UNIQUE, active INTEGER)")
+        self.assertEqual(merge.table_kind(pi, desk, "t"), ("versioned", None))
+
+    def test_collation_comes_with_the_key(self):
+        con = sqlite3.connect(":memory:")
+        con.execute(_SCHEMA)
+        [key] = merge.natural_keys(con, "samples")
+        self.assertEqual(key.collations, ("NOCASE",))
 
 
 class ColumnDefinitionTest(unittest.TestCase):

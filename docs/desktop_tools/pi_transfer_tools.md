@@ -81,17 +81,25 @@ the Pi has and the desktop lacks can be added (apply all, review one by
 one, skip, or quit); desktop-only tables and columns are kept and only
 reported. Then it copies rows, in one of two ways per table:
 
-- **upsert**: matches rows on a natural key (`samp_no` for `samples`) and
-  leaves other local rows alone.
+- **keyed**: for any table with a natural key (a UNIQUE constraint both
+  databases share: `samp_no` for `samples` and `treatments`, `code` for
+  `test_equip`). Rows are matched on the key, never on row number. Pi rows
+  the desktop lacks are added; desktop rows the Pi lacks are kept. Fields
+  that differ are listed, each with a suggestion: the side with a value if
+  the other is blank, otherwise the desktop's. You can apply the
+  suggestions, review each difference (Pi or desktop, or Pi or desktop for
+  all the rest), skip the table, or quit.
 - **mirror**: replaces the whole local table with the Pi's, keeping row
-  numbers. It's the default for `roi`, `exposure`, `layermodels` and
-  `colorcard`, which keep their history by row number.
+  numbers. It's the default for tables without a natural key: `roi`,
+  `exposure`, `layermodels`, `config` and the logs. It discards desktop-only
+  rows, so don't mirror `roi` or `layermodels` while the desktop holds a
+  flat-field fit the Pi lacks.
 
 It refuses `sample_roi`, which exists only on the desktop.
 
 | Script | Status | What it does | Output, and where it goes |
 |---|---|---|---|
-| `desktop/merge_pi_db.py` | **Current** | `C1039 C1040` copies those `samples` rows. `--table roi` copies a table. `--from-file PATH` uses a pulled copy. `--list-tables`, `--dry-run`, `--mode`, `--yes`, `--no-backup`, `--remote` (default `rpizero3`). Caution: upserting a `samples` row the desktop already has overwrites desktop edits such as `manual_read`; name only new samples until conflict handling is added. | Database rows in `src/colorimeter.sqlite`; backup at `src/colorimeter.sqlite.bak-<YYYY-MM-DD-HHMM>`, never overwritten. |
+| `desktop/merge_pi_db.py` | **Current** | `C1039 C1040` copies those `samples` rows. `--table roi` copies a table. `--from-file PATH` uses a pulled copy. With no sample numbers, merges every `samples` row. `--list-tables`, `--dry-run`, `--mode keyed\|mirror`, `--yes` (take every suggestion, don't ask), `--no-backup`, `--remote` (default `rpizero3`). | Database rows in `src/colorimeter.sqlite`; backup at `src/colorimeter.sqlite.bak-<YYYY-MM-DD-HHMM>`, never overwritten. |
 | `pulldb.sh [dest]` | **Current** | Copies the Pi's whole database to a dated file. It never overwrites a file; it adds the minute to the name if needed. Host fixed to `rpizero3`. (The header comment calls it `pullpidb.sh`.) | `~/R/pi/colorimeter_<date>.sqlite` by default, or the path given. |
 
 Examples:

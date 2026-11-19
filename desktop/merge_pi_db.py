@@ -3,6 +3,7 @@
 merge_pi_db.py — merge rows FROM the Pi's database INTO the local one.
 ------------------------------------------------------------------------------
 Usage:
+    ./merge_pi_db.py                                   # samples, all rows
     ./merge_pi_db.py C1015 C1016 ...                   # samples, by samp_no
     ./merge_pi_db.py --from-file rpizero3_2026-11-18 C1056   # a pulled copy
     ./merge_pi_db.py --table roi                       # roi, whole table
@@ -17,21 +18,35 @@ Reads the Pi's colorimeter.sqlite, either a file already pulled
 path pulldb.sh/pushdb.sh use, and copies rows out of it into
 src/colorimeter.sqlite here.  Two modes, because the tables are two shapes:
 
-  **upsert** — match rows by a natural key and leave every other local row
-    alone.  `samples` is keyed by `samp_no` (UNIQUE COLLATE NOCASE, the rule
-    sample_repo.py uses).  This is the mode for a table whose rows are
-    independent records.
+  **keyed** — match rows by their natural key and compare them field by
+    field.  The key is read from the schema: a UNIQUE constraint or index on
+    plain columns that both databases have (`samp_no` for `samples` and
+    `treatments`, `code` for `test_equip`), compared with its collation, so
+    `samp_no` matches regardless of case.  Rowids are ignored: they differ
+    between the two databases.
+      - A Pi row the desktop lacks is added (new rowid).
+      - A desktop row the Pi lacks is kept.
+      - A field that differs is listed with a suggestion: the side that has
+        a value when the other is blank, otherwise the desktop's, so nothing
+        recorded on the desktop (e.g. `manual_read`) changes unless chosen.
+    Choices: apply the suggestions, review each difference (Pi / desktop,
+    or Pi / desktop for all the rest), skip the table, or quit.
 
   **mirror** — replace the whole local table with the remote's, rowids and
-    all, in one transaction.  This is the mode for the append-only,
-    `active`-versioned tables: `roi`, `exposure`, `layermodels`,
-    `colorcard`.  A row-by-row upsert on those leaves stale `active = 1`
-    rows behind, so the local table would end up with two rows in force and
-    `roi.load_active()` would raise on the duplicate.  Mirroring is also
-    what keeps `layermodels.roisamp/roi1/roi2/roibound` pointing at the same
-    `roi.rowid` values they meant on the instrument.
+    all, in one transaction.  For now the mode for every table without a
+    natural key: the append-only, `active`-versioned tables (`roi`,
+    `exposure`, `layermodels`), `config`, and logs.  A row-by-row copy on
+    those leaves stale `active = 1` rows behind, so the local table would
+    end up with two rows in force and `roi.load_active()` would raise on the
+    duplicate.  Mirroring is also what keeps
+    `layermodels.roisamp/roi1/roi2/roibound` pointing at the same `roi.rowid`
+    values they meant on the instrument.  It discards desktop-only rows, so
+    don't mirror `roi` or `layermodels` while the desktop holds a fit the
+    Pi lacks.
 
-Each table has a default mode (see `TABLES`); `--mode` overrides it.
+A table with a natural key is keyed, any other is mirrored; `--mode`
+overrides that.  Key values on the command line (C1015 ...) limit a keyed
+table with a one-column key to those rows.
 
 Schema differences
 ------------------
@@ -135,18 +150,6 @@ SIDECAR_SUFFIXES = ("-journal", "-wal", "-shm")
 #: from this project, so another project's main.py doesn't block a merge.
 APP_CMD_RE = r"python[0-9.]*\s+.*\b(main|arbiter)\.py\b"
 
-#: {table: (default mode, natural key or None)}.  A table not listed here
-#: still works; it defaults to mirroring, which is the safe assumption for
-#: anything whose rows are versioned rather than independent.
-TABLES = {
-    "samples": ("upsert", "samp_no"),
-    "roi": ("mirror", None),
-    "exposure": ("mirror", None),
-    "layermodels": ("mirror", None),
-    "colorcard": ("mirror", None),
-    "config": ("mirror", None),
-    "data": ("mirror", None),
-}
 DEFAULT_TABLE = "samples"
 
 
@@ -462,6 +465,10 @@ def pi_copy(args) -> Iterator[Path]:
 #: Answer offered in every step's choices that stops the whole run.
 QUIT = "q"
 
+#: Unrecognized answers allowed in a row before the run stops, so input
+#: from a file or a stuck caller can't loop forever.
+MAX_BAD_ANSWERS = 10
+
 
 class SkipStep(Exception):
     """The user chose to skip the current step; undo what it did so far."""
@@ -486,7 +493,7 @@ def choose(ask: Callable[[str], str], question: str,
     """
     keys = [k for k, _ in options]
     menu = "  ".join(f"[{k}] {label}" for k, label in options)
-    while True:
+    for _ in range(MAX_BAD_ANSWERS):
         try:
             answer = ask(f"{question}\n    {menu}  (Enter = {default}): ")
         except EOFError:
@@ -497,6 +504,7 @@ def choose(ask: Callable[[str], str], question: str,
         if answer in keys:
             return answer
         print(f"    Please type one of: {', '.join(keys)}")
+    raise MergeAborted(f"no valid answer after {MAX_BAD_ANSWERS} tries")
 
 
 # ── Schema comparison (tables, columns, indexes, triggers, views) ──────────
@@ -919,7 +927,7 @@ def shared_columns(rcon, lcon, table) -> tuple:
     Returns:
         (shared, remote_only, local_only), all lists of column names, with
         `rowid` excluded from all three -- it is handled separately because
-        mirroring has to preserve it and upserting must not.
+        mirroring has to preserve it and keyed merging must not.
 
     Raises:
         MergeAborted: Either database has no such table.
@@ -976,68 +984,436 @@ def do_mirror(rcon, lcon, table, cols, dry_run) -> None:
     print(f"  replaced {before} local row(s) with {len(rows)} from the Pi")
 
 
-def do_upsert(rcon, lcon, table, cols, key, keys, dry_run) -> None:
+# ── What kind of table: found from the schema ──────────────────────────────
+
+@dataclass(frozen=True)
+class NaturalKey:
     """
-    Copy rows matched on a natural key, leaving other local rows alone.
+    A table's natural key: the columns of a UNIQUE constraint or index.
+
+    Attributes:
+        columns: The key columns, in index order.
+        collations: Each column's collation in that index ('BINARY',
+            'NOCASE' or 'RTRIM'), which decides when two values are the
+            same key: `samp_no` is NOCASE, so 'c1056' matches 'C1056'.
+    """
+    columns: tuple[str, ...]
+    collations: tuple[str, ...]
+
+    def label(self) -> str:
+        return " + ".join(self.columns)
+
+
+def natural_keys(con: sqlite3.Connection, table: str) -> list[NaturalKey]:
+    """
+    Every natural key `table` has, fewest columns first.
+
+    A key is a UNIQUE constraint, UNIQUE index or non-integer PRIMARY KEY on
+    plain columns.  Left out: partial indexes (unique only among some rows),
+    expression indexes, and any index that includes `active`, which makes
+    rows unique per version rather than naming a record.  An INTEGER
+    PRIMARY KEY is the rowid itself, which differs between the databases,
+    so it is never a natural key (SQLite makes no index for it).
+    """
+    keys = []
+    for _, name, unique, _, partial in con.execute(
+            f'PRAGMA index_list("{table}")'):
+        if not unique or partial:
+            continue
+        info = [r for r in con.execute(f'PRAGMA index_xinfo("{name}")')
+                if r[5]]                        # key columns only
+        cols = tuple(r[2] for r in info)
+        if None in cols or "active" in (c.lower() for c in cols):
+            continue
+        keys.append(NaturalKey(cols, tuple((r[4] or "BINARY").upper()
+                                           for r in info)))
+    return sorted(set(keys), key=lambda k: (len(k.columns), k.columns))
+
+
+def shared_natural_key(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
+                       table: str) -> NaturalKey | None:
+    """
+    The desktop's simplest natural key that the Pi's table also has.
+
+    The desktop's version is returned because its collation is the one that
+    decides whether an insert there collides.
+    """
+    pi_cols = {k.columns for k in natural_keys(rcon, table)}
+    for key in natural_keys(lcon, table):
+        if key.columns in pi_cols:
+            return key
+    return None
+
+
+def has_active_unique_index(con: sqlite3.Connection, table: str) -> bool:
+    """True if a partial UNIQUE index covers only the `active` rows."""
+    for _, name, unique, _, partial in con.execute(
+            f'PRAGMA index_list("{table}")'):
+        if unique and partial:
+            sql = con.execute("SELECT sql FROM sqlite_master WHERE name = ?",
+                              (name,)).fetchone()[0] or ""
+            if re.search(r"\bWHERE\b.*\bactive\b", sql, re.I | re.S):
+                return True
+    return False
+
+
+def table_kind(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
+               table: str) -> tuple[str, NaturalKey | None]:
+    """
+    Decide how a table's rows are merged, from its schema.
+
+    Returns:
+        (kind, key).  Kinds:
+          'settings'  — rows versioned by `active`, one active row per name
+                        (config).  Mirrored for now.
+          'keyed'     — rows named by a natural key (samples, treatments).
+          'versioned' — `active` column, no natural key (roi, exposure,
+                        layermodels).  Mirrored.
+          'other'     — none of those (exposure_log, data).  Mirrored.
+        key is set only for 'keyed'.
+    """
+    if has_active_unique_index(lcon, table):
+        return "settings", None
+    key = shared_natural_key(rcon, lcon, table)
+    if key is not None:
+        return "keyed", key
+    if "active" in (c.lower() for c in table_columns(lcon, table)):
+        return "versioned", None
+    return "other", None
+
+
+# ── Keyed tables: compare field by field ───────────────────────────────────
+
+def fold(value: object, collation: str) -> object:
+    """
+    A value as `collation` compares it, for matching keys in Python.
+
+    NOCASE folds ASCII letters only, as SQLite's does; RTRIM ignores
+    trailing spaces.
+    """
+    if not isinstance(value, str):
+        return value
+    if collation == "NOCASE":
+        return value.translate(_ASCII_LOWER)
+    if collation == "RTRIM":
+        return value.rstrip(" ")
+    return value
+
+
+#: str.translate table folding A–Z to a–z and nothing else.
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                             "abcdefghijklmnopqrstuvwxyz")
+
+
+def is_blank(value: object) -> bool:
+    """NULL, or text that is empty or only spaces: nothing recorded."""
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def show(value: object) -> str:
+    """A value as shown in a conflict: '(empty)' for NULL or blank text."""
+    if is_blank(value):
+        return "(empty)" if value is None else "(blank)"
+    text = str(value)
+    return text if len(text) <= 200 else text[:197] + "..."
+
+
+@dataclass
+class FieldDiff:
+    """
+    One field that differs between a desktop row and the Pi's row.
+
+    Attributes:
+        label: The row's key as shown, e.g. 'C1045'.
+        where: The local row's key values, for its UPDATE.
+        column: The field.
+        local: The desktop's value.
+        pi: The Pi's value.
+        suggest: 'p' (take the Pi's) or 'l' (keep the desktop's): the
+            side that has a value when the other is blank, otherwise the
+            desktop, so a real conflict changes nothing unless chosen.
+        choice: What will be done; starts as `suggest`.
+    """
+    label: str
+    where: tuple
+    column: str
+    local: object
+    pi: object
+    suggest: str
+    choice: str = ""
+
+    def __post_init__(self):
+        self.choice = self.choice or self.suggest
+
+    @property
+    def blank_side(self) -> bool:
+        """True if one side is blank, so there is no real disagreement."""
+        return is_blank(self.local) or is_blank(self.pi)
+
+
+@dataclass
+class KeyedPlan:
+    """
+    What merging one keyed table would do.
+
+    Attributes:
+        table: The table.
+        key: Its natural key.
+        cols: Columns both databases have (copied and compared).
+        local_only_cols: Desktop-only columns: new rows leave them empty.
+        inserts: Pi rows whose key the desktop lacks, as {column: value}.
+        diffs: Fields that differ on rows both have.
+        same: Rows both have with every shared field equal.
+        local_only: Labels of desktop rows the Pi lacks (kept).
+        missing: Requested keys the Pi doesn't have.
+    """
+    table: str
+    key: NaturalKey
+    cols: list[str]
+    local_only_cols: list[str]
+    inserts: list[dict] = field(default_factory=list)
+    diffs: list[FieldDiff] = field(default_factory=list)
+    same: int = 0
+    local_only: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+
+    def label(self, row: dict) -> str:
+        return ", ".join(str(row[c]) for c in self.key.columns)
+
+
+def plan_keyed(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
+               table: str, key: NaturalKey, cols: list[str],
+               local_only_cols: list[str],
+               wanted: list[str]) -> KeyedPlan:
+    """
+    Compare a keyed table row by row and field by field.  Changes nothing.
 
     Args:
-        rcon: Read-only connection to the remote copy.
-        lcon: Connection to the local db.
-        table: Table name.
-        cols: Columns to copy.
-        key: The natural-key column, matched COLLATE NOCASE.
-        keys: Key values to copy, or empty for every remote row.
-        dry_run: Report and change nothing.
+        rcon: The Pi copy.
+        lcon: The desktop db (or staging copy).
+        table: The table.
+        key: Its natural key (from shared_natural_key).
+        cols: Columns both databases have.
+        local_only_cols: Columns only the desktop has.
+        wanted: Key values to merge (single-column keys only); [] = all.
+
+    Returns:
+        The plan.
+    """
+    plan = KeyedPlan(table, key, cols, local_only_cols)
+    names = list(dict.fromkeys(list(key.columns) + cols))
+    select = (f'SELECT {", ".join(f"{chr(34)}{c}{chr(34)}" for c in names)} '
+              f'FROM "{table}" ORDER BY '
+              + ", ".join(f'"{c}"' for c in key.columns))
+
+    def keyed(rows):
+        out = {}
+        for r in rows:
+            row = dict(zip(names, r))
+            out[tuple(fold(row[c], coll) for c, coll
+                      in zip(key.columns, key.collations))] = row
+        return out
+
+    pi_rows = keyed(rcon.execute(select))
+    local_rows = keyed(lcon.execute(select))
+    if wanted:
+        coll = key.collations[0]
+        want = {(fold(w, coll),): w for w in wanted}
+        plan.missing = [w for k, w in want.items() if k not in pi_rows]
+        pi_rows = {k: v for k, v in pi_rows.items() if k in want}
+    else:
+        plan.local_only = [plan.label(row) for k, row in local_rows.items()
+                           if k not in pi_rows]
+
+    for k, prow in pi_rows.items():
+        lrow = local_rows.get(k)
+        if lrow is None:
+            plan.inserts.append(prow)
+            continue
+        row_diffs = []
+        for c in cols:
+            if c in key.columns or lrow[c] == prow[c]:
+                continue
+            if is_blank(lrow[c]) and is_blank(prow[c]):
+                continue                    # NULL vs '': nothing either way
+            suggest = "p" if is_blank(lrow[c]) else "l"
+            row_diffs.append(FieldDiff(
+                plan.label(lrow), tuple(lrow[c2] for c2 in key.columns),
+                c, lrow[c], prow[c], suggest))
+        if row_diffs:
+            plan.diffs.extend(row_diffs)
+        else:
+            plan.same += 1
+    return plan
+
+
+#: Most differences listed before the step's question; 'r' shows them all.
+LIST_LIMIT = 40
+
+
+def print_keyed_plan(plan: KeyedPlan) -> None:
+    """Show what merging the table would do."""
+    rows_differing = len({d.where for d in plan.diffs})
+    real = [d for d in plan.diffs if not d.blank_side]
+    print(f">>> {plan.table} (rows matched on {plan.key.label()}): "
+          f"{len(plan.inserts)} to add, {plan.same} the same, "
+          f"{rows_differing} differing")
+    if plan.inserts:
+        print("  add: " + ", ".join(plan.label(r) for r in plan.inserts))
+        if plan.local_only_cols:
+            print(f"  note: the added rows have no "
+                  f"{', '.join(plan.local_only_cols)} (desktop-only); "
+                  f"fill it in afterwards if it matters")
+    if plan.diffs:
+        print(f"  {len(plan.diffs)} differing field(s), {len(real)} with a "
+              f"value on both sides.  '->' marks the suggestion:")
+        for d in plan.diffs[:LIST_LIMIT]:
+            mark_l, mark_p = ("->", "  ") if d.suggest == "l" else ("  ", "->")
+            print(f"    {d.label} {d.column}\n"
+                  f"      {mark_l} desktop: {show(d.local)}\n"
+                  f"      {mark_p} Pi:      {show(d.pi)}")
+        if len(plan.diffs) > LIST_LIMIT:
+            print(f"    ... and {len(plan.diffs) - LIST_LIMIT} more "
+                  f"(choose 'r' to see them all)")
+    if plan.local_only:
+        print(f"  {len(plan.local_only)} row(s) only on the desktop, kept: "
+              + ", ".join(plan.local_only[:20])
+              + (" ..." if len(plan.local_only) > 20 else ""))
+    for w in plan.missing:
+        print(f"  {w}: not on the Pi")
+
+
+def review_diffs(plan: KeyedPlan, ask: Callable[[str], str]) -> None:
+    """
+    Ask about each differing field; sets each FieldDiff.choice.
+
+    'P' / 'L' settle every remaining field of this table at once.
 
     Raises:
-        sqlite3.Error: The write failed; the transaction is rolled back.
+        SkipStep: The user chose to skip the table.
+        MergeAborted: The user quit.
     """
-    if keys:
-        wanted = list(keys)
-    else:
-        wanted = [r[0] for r in rcon.execute(
-            f"SELECT {key} FROM {table} ORDER BY rowid")]
-        print(f"  no keys given: copying all {len(wanted)} remote row(s)")
+    rest = None
+    for d in plan.diffs:
+        if rest:
+            d.choice = rest
+            continue
+        answer = choose(
+            ask,
+            f"  {d.label} {d.column}\n"
+            f"      desktop: {show(d.local)}\n"
+            f"      Pi:      {show(d.pi)}",
+            [("p", "Pi"), ("l", "desktop"), ("P", "Pi for all the rest"),
+             ("L", "desktop for all the rest"), ("s", "skip this table"),
+             (QUIT, "quit, write nothing")], d.suggest)
+        if answer == "s":
+            raise SkipStep
+        if answer in ("P", "L"):
+            rest = answer.lower()
+            d.choice = rest
+        else:
+            d.choice = answer
 
-    inserted = updated = missing = 0
+
+def apply_keyed(plan: KeyedPlan, lcon: sqlite3.Connection) -> int:
+    """
+    Insert the new rows and write the fields chosen from the Pi.
+
+    Each row is applied inside its own savepoint, so a row SQLite refuses
+    (say it collides on another UNIQUE key) is reported and left out
+    without losing the others.
+
+    Returns:
+        (rows added, rows updated).
+    """
+    added = updated = 0
+    quoted = ", ".join(f'"{c}"' for c in plan.cols)
+    for row in plan.inserts:
+        try:
+            lcon.execute("SAVEPOINT keyed_row")
+            lcon.execute(
+                f'INSERT INTO "{plan.table}" ({quoted}) VALUES '
+                f'({", ".join("?" for _ in plan.cols)})',
+                tuple(row[c] for c in plan.cols))
+            lcon.execute("RELEASE keyed_row")
+            added += 1
+        except sqlite3.Error as e:
+            lcon.execute("ROLLBACK TO keyed_row")
+            lcon.execute("RELEASE keyed_row")
+            print(f"    couldn't add {plan.label(row)} ({e}); left out")
+
+    by_row: dict[tuple, list[FieldDiff]] = {}
+    for d in plan.diffs:
+        if d.choice == "p":
+            by_row.setdefault(d.where, []).append(d)
+    where = " AND ".join(f'"{c}" = ?' for c in plan.key.columns)
+    for key_values, fields in by_row.items():
+        try:
+            lcon.execute("SAVEPOINT keyed_row")
+            lcon.execute(
+                f'UPDATE "{plan.table}" SET '
+                + ", ".join(f'"{d.column}" = ?' for d in fields)
+                + f" WHERE {where}",
+                tuple(d.pi for d in fields) + key_values)
+            lcon.execute("RELEASE keyed_row")
+            updated += 1
+        except sqlite3.Error as e:
+            lcon.execute("ROLLBACK TO keyed_row")
+            lcon.execute("RELEASE keyed_row")
+            print(f"    couldn't update {fields[0].label} ({e}); left out")
+    return added, updated
+
+
+def run_keyed_step(plan: KeyedPlan, lcon: sqlite3.Connection,
+                   ask: Callable[[str], str], dry_run: bool) -> int:
+    """
+    Show the plan for one keyed table, ask, and apply what is chosen.
+
+    Choices: apply the suggestions, review each difference, skip the table,
+    or quit.  The whole table is applied inside one savepoint.
+
+    Returns:
+        Rows inserted plus rows updated (0 if skipped or a dry run).
+
+    Raises:
+        MergeAborted: The user quit.
+    """
+    print_keyed_plan(plan)
+    if not (plan.inserts or plan.diffs):
+        print("  nothing to do")
+        return 0
+    if dry_run:
+        print("  (dry run: nothing changed)")
+        return 0
+    options = [("a", "apply the suggestions" if plan.diffs
+                else "add the rows")]
+    if plan.diffs:
+        options.append(("r", "review each difference"))
+    options += [("s", "skip this table"), (QUIT, "quit, write nothing")]
+    how = choose(ask, f"  {plan.table}:", options, "a")
     try:
-        lcon.execute("BEGIN")
-        for k in wanted:
-            row = rcon.execute(
-                f"SELECT {', '.join(cols)} FROM {table} "
-                f"WHERE {key} = ? COLLATE NOCASE", (k,)).fetchone()
-            if row is None:
-                print(f"  {k}: not found on the Pi")
-                missing += 1
-                continue
-            values = dict(zip(cols, row))
-            local = lcon.execute(
-                f"SELECT rowid FROM {table} WHERE {key} = ? COLLATE NOCASE",
-                (k,)).fetchone()
-            action = "update" if local else "insert"
-            print(f"  {values[key]}: {action}"
-                  + (" (dry run)" if dry_run else ""))
-            if dry_run:
-                continue
-            if local is None:
-                lcon.execute(
-                    f"INSERT INTO {table} ({', '.join(cols)}) VALUES "
-                    f"({', '.join('?' for _ in cols)})",
-                    tuple(values[c] for c in cols))
-                inserted += 1
-            else:
-                upd = [c for c in cols if c != key]
-                lcon.execute(
-                    f"UPDATE {table} SET "
-                    f"{', '.join(f'{c} = ?' for c in upd)} WHERE rowid = ?",
-                    tuple(values[c] for c in upd) + (local[0],))
-                updated += 1
-        lcon.commit() if not dry_run else lcon.rollback()
-    except sqlite3.Error:
-        lcon.rollback()
+        if how == "s":
+            raise SkipStep
+        if how == "r":
+            review_diffs(plan, ask)
+    except SkipStep:
+        print(f"  {plan.table} skipped")
+        return 0
+
+    lcon.execute("SAVEPOINT keyed_step")
+    try:
+        added, updated = apply_keyed(plan, lcon)
+        lcon.execute("RELEASE keyed_step")
+    except BaseException:
+        if lcon.in_transaction:
+            lcon.execute("ROLLBACK")
         raise
-    print(f"Done: {inserted} inserted, {updated} updated, "
-          f"{missing} not found on the Pi.")
+    taken = sum(d.choice == "p" for d in plan.diffs)
+    print(f"  {plan.table}: {added} row(s) added, {updated} updated "
+          f"({taken} field(s) taken from the Pi, "
+          f"{len(plan.diffs) - taken} kept from the desktop)")
+    return added + updated
+
 
 def list_tables(rcon: sqlite3.Connection, lcon: sqlite3.Connection) -> None:
     """Print both databases' tables and row counts side by side."""
@@ -1059,13 +1435,15 @@ def parse_args(argv):
                     "Changes are made in a staging copy and swapped in only "
                     "after checks and a yes.")
     p.add_argument("keys", nargs="*",
-                   help="natural keys to copy in upsert mode, e.g. C1015 "
-                        "(case-insensitive).  Ignored in mirror mode; omit "
-                        "in upsert mode to copy every remote row.")
+                   help="key values to merge in keyed mode, e.g. C1015 "
+                        "(matched with the key's collation; samp_no ignores "
+                        "case).  Omit to merge every row.  Not used in "
+                        "mirror mode.")
     p.add_argument("--table", default=DEFAULT_TABLE,
                    help=f"table to copy (default: {DEFAULT_TABLE})")
-    p.add_argument("--mode", choices=("upsert", "mirror"), default=None,
-                   help="override the table's default mode; see TABLES")
+    p.add_argument("--mode", choices=("keyed", "mirror"), default=None,
+                   help="override the mode chosen from the schema (keyed "
+                        "if the table has a natural key, else mirror)")
     p.add_argument("--list-tables", action="store_true",
                    help="list both databases' tables and row counts, then "
                         "stop")
@@ -1081,14 +1459,14 @@ def parse_args(argv):
     p.add_argument("--no-backup", action="store_true",
                    help="skip the local backup (not recommended)")
     p.add_argument("--yes", action="store_true",
-                   help="write without asking at the end")
+                   help="take every suggestion and write without asking. "
+                        "A schema-version mismatch still stops the run.")
     p.add_argument("--dry-run", action="store_true",
                    help="show what would change without writing")
     return p.parse_args(argv)
 
 
-def run(args, live: Path, mode: str, key: str | None,
-        ask: Callable[[str], str]) -> int:
+def run(args, live: Path, ask: Callable[[str], str]) -> int:
     """
     One merge: check, stage, compare schemas, copy rows, then commit or
     discard.
@@ -1137,23 +1515,45 @@ def run(args, live: Path, mode: str, key: str | None,
                     raise MergeAborted(f"the desktop has no `{args.table}` "
                                        f"table (its creation was left out)")
 
-                cols, remote_only, _ = shared_columns(
+                cols, remote_only, local_only = shared_columns(
                     rcon, lcon, args.table)
                 if remote_only:
                     print(f"Note: Pi columns left out, so not copied: "
                           f"{', '.join(remote_only)}")
 
-                print(f">>> {args.table}: {mode}"
-                      + (f" on {key}" if mode == "upsert" else "")
-                      + (" (dry run)" if args.dry_run else ""))
+                kind, key = table_kind(rcon, lcon, args.table)
+                mode = args.mode or ("keyed" if kind == "keyed"
+                                     else "mirror")
+                if mode == "keyed" and key is None:
+                    key = shared_natural_key(rcon, lcon, args.table)
+                if mode == "keyed" and key is None:
+                    raise MergeAborted(
+                        f"`{args.table}` has no natural key (a UNIQUE "
+                        f"constraint both databases share); use --mode "
+                        f"mirror")
+                if args.keys and mode == "keyed" and len(key.columns) > 1:
+                    raise MergeAborted(
+                        f"`{args.table}` is matched on {key.label()}; key "
+                        f"values on the command line work only for a "
+                        f"one-column key")
+                if args.keys and mode == "mirror":
+                    print(f"Note: key values are not used when mirroring "
+                          f"`{args.table}`")
+
+                rows_written = 0
                 if mode == "mirror":
+                    print(f">>> {args.table}: mirror"
+                          + (" (dry run)" if args.dry_run else ""))
                     do_mirror(rcon, lcon, args.table, cols, args.dry_run)
+                    rows_written = lcon.total_changes
                 else:
-                    do_upsert(rcon, lcon, args.table, cols, key, args.keys,
-                              args.dry_run)
-                # total_changes counts rows only; schema changes are counted
-                # separately so a schema-only merge is still written.
-                changes = lcon.total_changes + schema_applied
+                    plan = plan_keyed(rcon, lcon, args.table, key, cols,
+                                      local_only, args.keys)
+                    rows_written = run_keyed_step(plan, lcon, ask,
+                                                  args.dry_run)
+                # Schema changes are counted separately from rows, so a
+                # schema-only merge is still written.
+                changes = rows_written + schema_applied
             finally:
                 lcon.close()
 
@@ -1200,15 +1600,13 @@ def main(argv: list[str] | None = None,
     args = parse_args(argv)
     live = Path(args.local_db)
 
-    mode = args.mode or TABLES.get(args.table, ("mirror", None))[0]
-    key = TABLES.get(args.table, ("mirror", None))[1]
-    if mode == "upsert" and key is None:
-        print(f"Error: no natural key known for `{args.table}`; add one to "
-              f"TABLES or use --mode mirror", file=sys.stderr)
-        return 1
-
+    if args.yes:
+        def ask(prompt: str) -> str:
+            """Answer Enter (the suggestion) to every question."""
+            print(f"{prompt}(--yes: suggestion taken)")
+            return ""
     try:
-        return run(args, live, mode, key, ask)
+        return run(args, live, ask)
     except MergeAborted as e:
         print(f"Stopped: {e}\n{live.name} was not changed.", file=sys.stderr)
         return 1
