@@ -74,8 +74,12 @@ fetches into a scratch file, then copies selected rows into a staging copy
 of the local database (`colorimeter.sqlite.merging`). After an integrity
 check and a yes, it backs up the local database and swaps the staging copy
 in. Answering no, or any error, leaves the local database unchanged. It
-refuses to start while the Colorimeter program is running. It works in one
-of two ways per table:
+refuses to start while the Colorimeter program is running.
+
+First it compares the two schemas. A table, column, index, trigger or view
+the Pi has and the desktop lacks can be added (apply all, review one by
+one, skip, or quit); desktop-only tables and columns are kept and only
+reported. Then it copies rows, in one of two ways per table:
 
 - **upsert**: matches rows on a natural key (`samp_no` for `samples`) and
   leaves other local rows alone.

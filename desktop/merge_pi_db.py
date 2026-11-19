@@ -33,9 +33,29 @@ src/colorimeter.sqlite here.  Two modes, because the tables are two shapes:
 
 Each table has a default mode (see `TABLES`); `--mode` overrides it.
 
+Schema differences
+------------------
+Before any rows move, the two schemas are compared, read from the databases
+themselves on every run, so later schema changes need no edit here.  What the
+Pi has and the desktop lacks can be added to the staging copy:
+
+  * a table: created from the Pi's own CREATE statement, with its indexes
+    and triggers, and its rows copied with their rowids;
+  * a column: added with ALTER TABLE using its full definition from the Pi
+    (COLLATE, CHECK and DEFAULT included).  If SQLite can't add it to an
+    existing table (e.g. UNIQUE), that is reported and it is left out;
+  * an index, trigger or view.
+
+The choices are apply all, review one by one (yes / no each), skip the step,
+or quit.  Skipping undoes whatever the step had already added.  Nothing on
+the desktop is ever removed or redefined: desktop-only tables and columns
+(`sample_roi`, `samples.cap_style`) and definitions that differ are only
+reported.  A different PRAGMA user_version is a warning that needs a
+'continue'.  With `--table`, only that table's schema is compared;
+`--list-tables` shows the whole comparison.
+
 Only columns present in both databases' copy of the table are copied, so a
-local db on an older schema doesn't break — it just doesn't receive the
-newer columns, and says so.
+column left out above is not copied, and the run says so.
 
 How the local db is kept safe
 -----------------------------
@@ -47,7 +67,7 @@ The live file is never written while rows are being copied.  The steps:
   2. Check the Pi copy's integrity, and note the live file's size, time
      stamp and checksum.
   3. Copy the live db to `<db>.merging` (the staging copy) and make every
-     change there.
+     change there, schema first, then rows.
   4. Check the staging copy's integrity, then ask before writing.
   5. Check the live file still matches what was noted in step 2, so a
      change made meanwhile is never silently overwritten.
@@ -86,6 +106,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterator
@@ -436,6 +457,456 @@ def pi_copy(args) -> Iterator[Path]:
         yield dest
 
 
+# ── Asking the user ────────────────────────────────────────────────────────
+
+#: Answer offered in every step's choices that stops the whole run.
+QUIT = "q"
+
+
+class SkipStep(Exception):
+    """The user chose to skip the current step; undo what it did so far."""
+
+
+def choose(ask: Callable[[str], str], question: str,
+           options: list[tuple[str, str]], default: str) -> str:
+    """
+    Ask until one of `options` is typed; Enter picks `default`.
+
+    Args:
+        ask: Shows a prompt and returns the answer; `input` normally.
+        question: The line shown above the choices.
+        options: (key, label) pairs, e.g. [("y", "yes"), ("q", "quit")].
+        default: The key Enter stands for.
+
+    Returns:
+        The chosen key.  QUIT is never returned: it raises instead.
+
+    Raises:
+        MergeAborted: The answer was QUIT, or input ended.
+    """
+    keys = [k for k, _ in options]
+    menu = "  ".join(f"[{k}] {label}" for k, label in options)
+    while True:
+        try:
+            answer = ask(f"{question}\n    {menu}  (Enter = {default}): ")
+        except EOFError:
+            raise MergeAborted("input ended before an answer was given")
+        answer = answer.strip() or default
+        if answer == QUIT:
+            raise MergeAborted("quit at your request")
+        if answer in keys:
+            return answer
+        print(f"    Please type one of: {', '.join(keys)}")
+
+
+# ── Schema comparison (tables, columns, indexes, triggers, views) ──────────
+
+def normalize_sql(sql: str | None) -> str:
+    """SQL with runs of white space collapsed, for comparing definitions."""
+    return " ".join((sql or "").split())
+
+
+def table_sql(con: sqlite3.Connection, table: str) -> str:
+    """The CREATE TABLE statement SQLite stored for `table`."""
+    return con.execute("SELECT sql FROM sqlite_master WHERE type = 'table' "
+                       "AND name = ?", (table,)).fetchone()[0]
+
+
+def schema_objects(con: sqlite3.Connection) -> dict[str, tuple[str, str, str]]:
+    """
+    Indexes, triggers and views that have SQL of their own.
+
+    Indexes SQLite makes for UNIQUE or PRIMARY KEY constraints have no SQL;
+    they come with their table, so they are left out here.
+
+    Returns:
+        {name: (type, table it belongs to, CREATE statement)}.
+    """
+    return {name: (kind, tbl, sql) for name, kind, tbl, sql in con.execute(
+        "SELECT name, type, tbl_name, sql FROM sqlite_master "
+        "WHERE type IN ('index', 'trigger', 'view') AND sql IS NOT NULL")}
+
+
+def column_info(con: sqlite3.Connection,
+                table: str) -> dict[str, tuple[str, int, str | None, int]]:
+    """
+    {column: (declared type, NOT NULL flag, default SQL, primary-key
+    position)} for `table`, in column order.
+    """
+    return {r[1]: (r[2], r[3], r[4], r[5])
+            for r in con.execute(f'PRAGMA table_info("{table}")')}
+
+
+def split_table_definition(create_sql: str) -> list[str]:
+    """
+    The comma-separated parts of a CREATE TABLE statement's body.
+
+    Each part is one column definition or one table constraint, with
+    comments removed and white space collapsed.  Quoted text and nested
+    parentheses (CHECK, DEFAULT expressions, type sizes) are kept whole, so
+    a comma inside them or inside a comment doesn't split a part.
+
+    Args:
+        create_sql: The statement as sqlite_master stores it.
+
+    Returns:
+        The parts, in order; [] if there is no parenthesized body.
+    """
+    sql = create_sql
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    i, n = 0, len(sql)
+    while i < n:
+        ch = sql[i]
+        if sql.startswith("--", i):                 # comment to end of line
+            j = sql.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if sql.startswith("/*", i):                 # block comment
+            j = sql.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            buf.append(" ")
+            continue
+        if ch in "'\"`[":                           # quoted text, kept whole
+            close = "]" if ch == "[" else ch
+            j = i + 1
+            while j < n:
+                if sql[j] == close:
+                    if close != "]" and sql.startswith(close * 2, j):
+                        j += 2                      # doubled quote = escape
+                        continue
+                    break
+                j += 1
+            if depth >= 1:
+                buf.append(sql[i:j + 1])
+            i = j + 1
+            continue
+        if ch == "(":
+            depth += 1
+            if depth == 1:
+                i += 1
+                continue
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                parts.append("".join(buf))
+                break
+        elif ch == "," and depth == 1:
+            parts.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        if depth >= 1:
+            buf.append(ch)
+        i += 1
+    return [" ".join(p.split()) for p in parts if p.strip()]
+
+
+#: First words of a table-constraint part, as opposed to a column definition.
+_CONSTRAINT_WORDS = {"constraint", "primary", "unique", "check", "foreign"}
+
+
+def _first_identifier(part: str) -> str:
+    """The leading name of a definition part, with any quotes removed."""
+    if part[:1] in "\"`[":
+        close = "]" if part[0] == "[" else part[0]
+        return part[1:part.find(close, 1)]
+    return part.split()[0]
+
+
+def column_definition(create_sql: str, column: str) -> str | None:
+    """
+    The full definition of `column` from a CREATE TABLE statement.
+
+    E.g. 'samp_no TEXT UNIQUE NOT NULL COLLATE NOCASE'.  Taken from the
+    statement rather than rebuilt from PRAGMA table_info, which drops
+    COLLATE, CHECK and REFERENCES clauses.
+
+    Returns:
+        The definition, or None if the statement has no such column.
+    """
+    for part in split_table_definition(create_sql):
+        if part.split()[0].lower() in _CONSTRAINT_WORDS:
+            continue
+        if _first_identifier(part).lower() == column.lower():
+            return part
+    return None
+
+
+@dataclass
+class SchemaChange:
+    """
+    Something the Pi's schema has that the desktop's lacks, and how to add it.
+
+    Attributes:
+        order: Sorting rank, so tables are made before their columns and
+            those before indexes, triggers and views (0, 1, 2).
+        description: One line saying what differs.
+        action: What applying it does, e.g. 'add the column'.
+        statements: SQL run on the staging copy, in order.
+        copy_rows_of: A table whose rows are copied from the Pi after the
+            statements run (a table that is new to the desktop), or None.
+    """
+    order: int
+    description: str
+    action: str
+    statements: list[str]
+    copy_rows_of: str | None = None
+
+
+@dataclass
+class SchemaDiff:
+    """
+    How the two schemas differ, within the tables compared.
+
+    Attributes:
+        pi_version: The Pi's PRAGMA user_version.
+        local_version: The desktop's PRAGMA user_version.
+        changes: What the Pi has and the desktop lacks; each can be added.
+        notes: Differences reported only (nothing on the desktop is removed
+            or redefined to match the Pi).
+    """
+    pi_version: int
+    local_version: int
+    changes: list[SchemaChange] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def versions_differ(self) -> bool:
+        return self.pi_version != self.local_version
+
+    @property
+    def empty(self) -> bool:
+        return not (self.changes or self.notes or self.versions_differ)
+
+
+def compare_schemas(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
+                    tables: list[str] | None = None) -> SchemaDiff:
+    """
+    Compare the Pi's schema with the desktop's.
+
+    Read from the databases themselves on every run, so a table, column,
+    index, trigger or view added on the Pi later is found without changing
+    this script.
+
+    Args:
+        rcon: The Pi copy.
+        lcon: The desktop db (or its staging copy).
+        tables: Compare only these tables and their indexes and triggers;
+            None compares everything, views included.
+
+    Returns:
+        The differences.
+    """
+    diff = SchemaDiff(
+        rcon.execute("PRAGMA user_version").fetchone()[0],
+        lcon.execute("PRAGMA user_version").fetchone()[0])
+    r_tables, l_tables = set(table_names(rcon)), set(table_names(lcon))
+    r_objs, l_objs = schema_objects(rcon), schema_objects(lcon)
+    scope = sorted(r_tables | l_tables) if tables is None else list(tables)
+
+    for t in scope:
+        if t in r_tables and t not in l_tables:
+            n = rcon.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
+            own = [sql for kind, tbl, sql in r_objs.values()
+                   if tbl == t and kind in ("index", "trigger")]
+            diff.changes.append(SchemaChange(
+                0, f"table `{t}` ({n} rows) is only on the Pi",
+                f"create it{' with its indexes/triggers' if own else ''} "
+                f"and copy its rows", [table_sql(rcon, t)] + own,
+                copy_rows_of=t))
+            continue
+        if t in l_tables and t not in r_tables:
+            diff.notes.append(f"table `{t}` is only on the desktop; "
+                              f"left alone")
+            continue
+        if t not in l_tables:
+            diff.notes.append(f"no table `{t}` in either database")
+            continue
+
+        r_cols, l_cols = column_info(rcon, t), column_info(lcon, t)
+        r_sql = table_sql(rcon, t)
+        for c, info in r_cols.items():
+            if c in l_cols:
+                if info != l_cols[c]:
+                    diff.notes.append(
+                        f"column `{t}.{c}` is declared differently: Pi "
+                        f"{_describe_column(info)}, desktop "
+                        f"{_describe_column(l_cols[c])}")
+                continue
+            definition = (column_definition(r_sql, c)
+                          or f'"{c}" {info[0]}'.strip())
+            diff.changes.append(SchemaChange(
+                1, f"column `{t}.{c}` is only on the Pi: {definition}",
+                "add the column",
+                [f'ALTER TABLE "{t}" ADD COLUMN {definition}']))
+        for c in l_cols:
+            if c not in r_cols:
+                diff.notes.append(
+                    f"column `{t}.{c}` is only on the desktop; kept, and "
+                    f"rows that come from the Pi leave it empty")
+
+    for name in sorted(set(r_objs) | set(l_objs)):
+        kind, tbl, sql = r_objs.get(name) or l_objs[name]
+        in_scope = (tables is None if kind == "view"
+                    else tables is None or tbl in tables)
+        if not in_scope:
+            continue
+        if name in r_objs and name not in l_objs:
+            if tbl in r_tables and tbl not in l_tables:
+                continue                    # made with its new table
+            diff.changes.append(SchemaChange(
+                2, f"{kind} `{name}` is only on the Pi", f"create the {kind}",
+                [sql]))
+        elif name in l_objs and name not in r_objs:
+            diff.notes.append(f"{kind} `{name}` is only on the desktop; kept")
+        elif normalize_sql(r_objs[name][2]) != normalize_sql(l_objs[name][2]):
+            diff.notes.append(f"{kind} `{name}` is defined differently on "
+                              f"the Pi; the desktop's is kept")
+
+    diff.changes.sort(key=lambda ch: ch.order)
+    return diff
+
+
+def _describe_column(info: tuple[str, int, str | None, int]) -> str:
+    """'TEXT NOT NULL DEFAULT 0 (primary key)'-style text for column_info."""
+    decl, notnull, default, pk = info
+    return " ".join(filter(None, [
+        decl or "(no type)", "NOT NULL" if notnull else "",
+        f"DEFAULT {default}" if default is not None else "",
+        "(primary key)" if pk else ""]))
+
+
+def copy_whole_table(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
+                     table: str) -> int:
+    """
+    Copy every row of a table just created on the desktop from the Pi.
+
+    Rowids are kept, since other tables may point at them.  A WITHOUT ROWID
+    table has none to keep.
+
+    Returns:
+        The number of rows copied.
+    """
+    cols = [f'"{c}"' for c in column_info(rcon, table)]
+    try:
+        rcon.execute(f'SELECT rowid FROM "{table}" LIMIT 0')
+        has_rowid = '"rowid"' not in [c.lower() for c in cols]
+    except sqlite3.OperationalError:
+        has_rowid = False
+    names = (["rowid"] if has_rowid else []) + cols
+    rows = rcon.execute(
+        f'SELECT {", ".join(names)} FROM "{table}"').fetchall()
+    lcon.executemany(
+        f'INSERT INTO "{table}" ({", ".join(names)}) VALUES '
+        f'({", ".join("?" for _ in names)})', rows)
+    return len(rows)
+
+
+def print_schema_diff(diff: SchemaDiff) -> None:
+    """Show the differences, changes first, without asking anything."""
+    print(f">>> Schema: Pi user_version {diff.pi_version}, desktop "
+          f"{diff.local_version}")
+    if diff.empty:
+        print("  the schemas match")
+        return
+    if diff.versions_differ:
+        print("  WARNING: the schema versions differ.  The app on one side "
+              "has migrations the other lacks.")
+    for ch in diff.changes:
+        print(f"  + {ch.description}  -> {ch.action}")
+    for note in diff.notes:
+        print(f"  note: {note}")
+
+
+def run_schema_step(diff: SchemaDiff, rcon: sqlite3.Connection,
+                    lcon: sqlite3.Connection, ask: Callable[[str], str],
+                    dry_run: bool) -> int:
+    """
+    Show the schema differences and add what the user accepts.
+
+    Everything happens inside one savepoint on the staging copy, so
+    skipping the step undoes the changes it already made.  Each change has
+    its own inner savepoint, so one that SQLite refuses (e.g. a column
+    whose constraints ALTER TABLE can't add) is reported and skipped
+    without spoiling the rest.
+
+    Args:
+        diff: From compare_schemas.
+        rcon: The Pi copy (rows for new tables come from it).
+        lcon: The staging copy, opened with isolation_level=None.
+        ask: Shows a prompt and returns the answer.
+        dry_run: Only show the differences.
+
+    Returns:
+        How many changes were applied (and kept).
+
+    Raises:
+        MergeAborted: The user quit.
+    """
+    print_schema_diff(diff)
+    if dry_run:
+        if diff.changes:
+            print("  (dry run: no schema changes made)")
+        return 0
+    if diff.versions_differ:
+        choose(ask, "  Continue even though the schema versions differ?",
+               [("c", "continue"), (QUIT, "quit, write nothing")], QUIT)
+    if not diff.changes:
+        return 0
+
+    how = choose(ask, f"  Schema: {len(diff.changes)} change(s) listed "
+                      f"above with '+'.",
+                 [("a", "apply all"), ("r", "review one by one"),
+                  ("s", "skip this step"), (QUIT, "quit, write nothing")],
+                 "a")
+    if how == "s":
+        print("  schema step skipped")
+        return 0
+
+    applied = 0
+    lcon.execute("SAVEPOINT schema_step")
+    try:
+        for ch in diff.changes:
+            if how == "r":
+                answer = choose(
+                    ask, f"  {ch.description}\n  {ch.action}?",
+                    [("y", "yes"), ("n", "no"), ("s", "skip this step"),
+                     (QUIT, "quit, write nothing")], "y")
+                if answer == "s":
+                    raise SkipStep
+                if answer == "n":
+                    print("    left out")
+                    continue
+            lcon.execute("SAVEPOINT schema_change")
+            try:
+                for stmt in ch.statements:
+                    lcon.execute(stmt)
+                copied = (copy_whole_table(rcon, lcon, ch.copy_rows_of)
+                          if ch.copy_rows_of else None)
+            except sqlite3.Error as e:
+                lcon.execute("ROLLBACK TO schema_change")
+                lcon.execute("RELEASE schema_change")
+                print(f"    couldn't {ch.action} ({e}); left out")
+                continue
+            lcon.execute("RELEASE schema_change")
+            applied += 1
+            print(f"    done: {ch.action}"
+                  + (f" ({copied} rows)" if copied is not None else ""))
+        lcon.execute("RELEASE schema_step")
+    except SkipStep:
+        lcon.execute("ROLLBACK TO schema_step")
+        lcon.execute("RELEASE schema_step")
+        print("  schema step skipped; nothing from it kept")
+        return 0
+    except BaseException:
+        if lcon.in_transaction:
+            lcon.execute("ROLLBACK")
+        raise
+    return applied
+
+
 def shared_columns(rcon, lcon, table) -> tuple:
     """
     The columns both databases have, and what each has that the other lacks.
@@ -451,14 +922,14 @@ def shared_columns(rcon, lcon, table) -> tuple:
         mirroring has to preserve it and upserting must not.
 
     Raises:
-        SystemExit: Either database has no such table.
+        MergeAborted: Either database has no such table.
     """
     rcols = table_columns(rcon, table)
     lcols = table_columns(lcon, table)
     if not rcols:
-        raise SystemExit(f"Error: remote db has no `{table}` table")
+        raise MergeAborted(f"the Pi's db has no `{table}` table")
     if not lcols:
-        raise SystemExit(f"Error: local db has no `{table}` table")
+        raise MergeAborted(f"the local db has no `{table}` table")
     shared = [c for c in rcols if c in lcols and c != "rowid"]
     return (shared,
             [c for c in rcols if c not in lcols and c != "rowid"],
@@ -619,7 +1090,8 @@ def parse_args(argv):
 def run(args, live: Path, mode: str, key: str | None,
         ask: Callable[[str], str]) -> int:
     """
-    One merge: check, stage, copy rows, then commit or discard.
+    One merge: check, stage, compare schemas, copy rows, then commit or
+    discard.
 
     Dry runs and --list-tables read the live db read-only and make no
     staging copy.
@@ -640,22 +1112,36 @@ def run(args, live: Path, mode: str, key: str | None,
             if writing:
                 before = fingerprint(live)
                 staging = make_staging(live)
-                lcon = sqlite3.connect(staging)
+                # Autocommit mode: the steps open and close their own
+                # transactions and savepoints, and Python must not slip in
+                # an implicit BEGIN of its own.
+                lcon = sqlite3.connect(staging, isolation_level=None)
             else:
                 lcon = sqlite3.connect(ro_uri(live), uri=True)
             try:
                 if args.list_tables:
                     list_tables(rcon, lcon)
+                    print()
+                    print_schema_diff(compare_schemas(rcon, lcon))
                     return 0
 
-                cols, remote_only, local_only = shared_columns(
+                schema_applied = run_schema_step(
+                    compare_schemas(rcon, lcon, [args.table]), rcon, lcon,
+                    ask, args.dry_run)
+                if args.table not in table_names(lcon):
+                    if args.dry_run:
+                        print(f"  (dry run: `{args.table}` doesn't exist on "
+                              f"the desktop yet, so there are no rows to "
+                              f"compare)")
+                        return 0
+                    raise MergeAborted(f"the desktop has no `{args.table}` "
+                                       f"table (its creation was left out)")
+
+                cols, remote_only, _ = shared_columns(
                     rcon, lcon, args.table)
                 if remote_only:
-                    print(f"Note: remote-only columns not copied: "
+                    print(f"Note: Pi columns left out, so not copied: "
                           f"{', '.join(remote_only)}")
-                if local_only:
-                    print(f"Note: local-only columns left untouched: "
-                          f"{', '.join(local_only)}")
 
                 print(f">>> {args.table}: {mode}"
                       + (f" on {key}" if mode == "upsert" else "")
@@ -665,7 +1151,9 @@ def run(args, live: Path, mode: str, key: str | None,
                 else:
                     do_upsert(rcon, lcon, args.table, cols, key, args.keys,
                               args.dry_run)
-                changes = lcon.total_changes
+                # total_changes counts rows only; schema changes are counted
+                # separately so a schema-only merge is still written.
+                changes = lcon.total_changes + schema_applied
             finally:
                 lcon.close()
 
