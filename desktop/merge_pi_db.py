@@ -54,11 +54,20 @@ schema; there is no list of tables to keep up to date.
       - both added rows: keep the desktop's table or replace it with the
         Pi's, which lists the desktop rowids it would drop.
 
-  **mirror** — any other table (logs such as `exposure_log`, `data`): the
-    whole local table is replaced with the Pi's, rowids and all, for now.
-    It discards desktop-only rows.
+  **log** — any other table (`exposure_log`, `data`): rows are matched by
+    content (every shared column but the rowid, repeats counted), and the
+    Pi's rows the desktop lacks are appended after the desktop's with new
+    rowids.  Desktop-only rows are kept.  A second run finds nothing more
+    to append.  Choices: append, replace with the Pi's table (naming how
+    many desktop rows that drops), skip, or quit.
 
-`--mode keyed` or `--mode mirror` overrides the choice.  Key values on the
+In every kind, a column that is the rowid under another name (a single
+INTEGER PRIMARY KEY) is treated like the rowid: never compared or copied,
+because its values differ between the databases.
+
+`--mode keyed` forces matching on a natural key; `--mode mirror` replaces
+the whole local table with the Pi's, rowids and all, without asking (it
+discards desktop-only rows).  Key values on the
 command line (C1015 ...) limit a keyed table with a one-column key to those
 rows.
 
@@ -131,6 +140,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterator
@@ -1158,8 +1168,9 @@ def table_kind(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
           'versioned' — an `active` column and no natural key (roi,
                         exposure, layermodels); rows matched by rowid, which
                         other tables point at.  layout: None.
-          'other'     — none of those (exposure_log, data).  Mirrored for
-                        now.  layout: None.
+          'log'       — none of those (exposure_log, data): rows matched
+                        by content; the Pi's new ones are appended.
+                        layout: None.
     """
     spec = settings_spec(rcon, lcon, table)
     if spec is not None:
@@ -1169,7 +1180,7 @@ def table_kind(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
         return "keyed", key
     if "active" in (c.lower() for c in table_columns(lcon, table)):
         return "versioned", None
-    return "other", None
+    return "log", None
 
 
 # ── Keyed tables: compare field by field ───────────────────────────────────
@@ -1937,6 +1948,152 @@ def run_versioned_step(plan: VersionedPlan, rcon: sqlite3.Connection,
     return done
 
 
+# ── Log tables (exposure_log, data): append what the desktop lacks ─────────
+
+def quote_list(cols: list[str]) -> str:
+    """Column names quoted and comma-separated, for SQL."""
+    return ", ".join(f'"{c}"' for c in cols)
+
+
+def rowid_alias(con: sqlite3.Connection, table: str) -> str | None:
+    """
+    The column that is the rowid under another name, if any.
+
+    A single-column INTEGER PRIMARY KEY is the rowid itself.  Its values
+    differ between the databases like rowids do, so it must not be compared
+    or copied when rows are matched by content or by a natural key.
+    `rowid` itself is excluded from the shared columns already.
+    """
+    pk = [(r[1], (r[2] or "").upper()) for r in con.execute(
+        f'PRAGMA table_info("{table}")') if r[5]]
+    if len(pk) == 1 and pk[0][1] == "INTEGER":
+        return pk[0][0]
+    return None
+
+
+@dataclass
+class LogPlan:
+    """
+    How a log table differs, row content by row content.
+
+    Rows are matched on every shared column except the rowid, counting
+    repeats, so a log that legitimately holds two identical rows keeps both.
+
+    Attributes:
+        table: The table.
+        cols: The columns compared and copied (rowid alias left out).
+        appends: Pi rows the desktop lacks, in the Pi's order.
+        same: Rows both have.
+        local_only: Desktop rows the Pi lacks (kept when appending).
+        n_local: Rows on the desktop now.
+    """
+    table: str
+    cols: list[str]
+    appends: list[tuple] = field(default_factory=list)
+    same: int = 0
+    local_only: int = 0
+    n_local: int = 0
+
+
+def plan_log(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
+             table: str, cols: list[str]) -> LogPlan:
+    """Compare a log table by row content.  Changes nothing."""
+    plan = LogPlan(table, cols)
+    if not cols:
+        return plan
+    sel = f'SELECT {quote_list(cols)} FROM "{table}"'
+    try:
+        pi_rows = rcon.execute(sel + " ORDER BY rowid").fetchall()
+    except sqlite3.OperationalError:          # WITHOUT ROWID: no order
+        pi_rows = rcon.execute(sel).fetchall()
+    local = Counter(lcon.execute(sel))
+    plan.n_local = sum(local.values())
+    unmatched = Counter(local)
+    for row in pi_rows:
+        if unmatched[row] > 0:
+            unmatched[row] -= 1
+            plan.same += 1
+        else:
+            plan.appends.append(row)
+    plan.local_only = sum(unmatched.values())
+    return plan
+
+
+def run_log_step(plan: LogPlan, rcon: sqlite3.Connection,
+                 lcon: sqlite3.Connection, all_cols: list[str],
+                 ask: Callable[[str], str], dry_run: bool) -> int:
+    """
+    Show how a log table differs and append (or replace) as chosen.
+
+    Choices: append the Pi's new rows after the desktop's (new rowids),
+    replace the table with the Pi's (dropping the desktop-only rows), skip,
+    or quit.  All-or-nothing per table.
+
+    Args:
+        plan: From plan_log.
+        rcon: The Pi copy (for replacing).
+        lcon: The staging copy.
+        all_cols: Every shared column, rowid alias included (for replacing,
+            which keeps the Pi's rowids).
+        ask: Shows a prompt and returns the answer.
+        dry_run: Show, change nothing.
+
+    Returns:
+        Rows written (0 if skipped, refused or a dry run).
+
+    Raises:
+        MergeAborted: The user quit.
+    """
+    print(f">>> {plan.table} (log; rows matched by content): {plan.same} "
+          f"the same, {len(plan.appends)} only on the Pi, "
+          f"{plan.local_only} only on the desktop")
+    if not plan.appends:
+        print("  nothing to do")
+        return 0
+    print(f"  suggestion: append the Pi's {len(plan.appends)} row(s) after "
+          f"the desktop's {plan.n_local}"
+          + (f", keeping the desktop's {plan.local_only} of its own"
+             if plan.local_only else ""))
+    if dry_run:
+        print("  (dry run: nothing changed)")
+        return 0
+    replace = ("replace with the Pi's table"
+               + (f" (drops the desktop's {plan.local_only} row(s) of its "
+                  f"own)" if plan.local_only else ""))
+    how = choose(ask, f"  {plan.table}:",
+                 [("a", "append the Pi's rows"), ("m", replace),
+                  ("s", "skip this table"), (QUIT, "quit, write nothing")],
+                 "a")
+    if how == "s":
+        print(f"  {plan.table} skipped")
+        return 0
+
+    lcon.execute("SAVEPOINT log_step")
+    try:
+        if how == "m":
+            done = replace_table(rcon, lcon, plan.table, all_cols)
+        else:
+            lcon.executemany(
+                f'INSERT INTO "{plan.table}" ({quote_list(plan.cols)}) '
+                f'VALUES ({", ".join("?" for _ in plan.cols)})',
+                plan.appends)
+            done = len(plan.appends)
+        lcon.execute("RELEASE log_step")
+    except sqlite3.Error as e:
+        lcon.execute("ROLLBACK TO log_step")
+        lcon.execute("RELEASE log_step")
+        print(f"  couldn't change {plan.table} ({e}); it is left as it was")
+        return 0
+    except BaseException:
+        if lcon.in_transaction:
+            lcon.execute("ROLLBACK")
+        raise
+    print(f"  {plan.table}: "
+          + ("replaced with the Pi's table" if how == "m"
+             else f"{done} row(s) appended"))
+    return done
+
+
 def merge_table(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
                 table: str, cols: list[str], local_only: list[str],
                 mode: str | None, keys: list[str],
@@ -1951,6 +2108,7 @@ def merge_table(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
         cols: Columns both databases have.
         local_only: Columns only the desktop has.
         mode: 'keyed' or 'mirror' to override; None to follow the schema.
+            'mirror' replaces the whole table with the Pi's, unasked.
         keys: Key values to limit a keyed table to; [] for all rows.
         ask: Shows a prompt and returns the answer.
         dry_run: Show, change nothing.
@@ -1971,7 +2129,7 @@ def merge_table(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
                 f"`{table}` has no natural key (a UNIQUE constraint both "
                 f"databases share); use --mode mirror")
     elif mode == "mirror":
-        kind = "other"
+        kind = "mirror"
     if keys and kind != "keyed":
         print(f"Note: key values are only used for keyed tables; "
               f"`{table}` is merged whole")
@@ -1981,11 +2139,17 @@ def merge_table(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
             f"`{table}` is matched on {layout.label()}; key values on the "
             f"command line work only for a one-column key")
 
+    # The rowid under another name differs between the databases like the
+    # rowid does: never compared or copied, except when mirroring.
+    alias = rowid_alias(lcon, table)
+    content = [c for c in cols if c != alias]
+
     if kind == "keyed":
-        plan = plan_keyed(rcon, lcon, table, layout, cols, local_only, keys)
+        plan = plan_keyed(rcon, lcon, table, layout, content, local_only,
+                          keys)
         return run_keyed_step(plan, lcon, ask, dry_run)
     if kind == "settings":
-        plain = [c for c in cols if c not in layout.flags]
+        plain = [c for c in content if c not in layout.flags]
         plan = plan_keyed(rcon, lcon, table, layout.identity, plain,
                           local_only, [])
         flag_diffs = plan_flags(rcon, lcon, table, layout)
@@ -1994,6 +2158,9 @@ def merge_table(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
     if kind == "versioned":
         plan = plan_versioned(rcon, lcon, table, cols)
         return run_versioned_step(plan, rcon, lcon, ask, dry_run)
+    if kind == "log":
+        plan = plan_log(rcon, lcon, table, content)
+        return run_log_step(plan, rcon, lcon, cols, ask, dry_run)
     print(f">>> {table}: mirror" + (" (dry run)" if dry_run else ""))
     before = lcon.total_changes
     do_mirror(rcon, lcon, table, cols, dry_run)

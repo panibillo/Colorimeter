@@ -100,9 +100,13 @@ reported. Then it copies rows, in one of two ways per table:
   desktop did (a flat-field fit, say), to keep the desktop's. If both did,
   you keep the desktop's table or replace it with the Pi's, which names the
   rows it would drop.
-- **mirror**: replaces the whole local table with the Pi's, keeping row
-  numbers. For now the default for other tables (`exposure_log`, `data`).
-  It discards desktop-only rows.
+- **log**: for every other table (`exposure_log`, `data`). Rows are
+  matched by content, and the Pi's rows the desktop lacks are appended
+  after the desktop's. Desktop-only rows are kept; running it again finds
+  nothing more to append.
+- **mirror**: only with `--mode mirror`. Replaces the whole local table
+  with the Pi's, keeping row numbers, without asking. It discards
+  desktop-only rows.
 
 It refuses `sample_roi`, which exists only on the desktop.
 

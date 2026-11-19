@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Unit tests for desktop/merge_pi_db.py: the safety layer (step 1), the
-schema comparison (step 2), keyed tables (step 3), and settings and versioned
-tables (step 4).
+schema comparison (step 2), keyed tables (step 3), settings and versioned
+tables (step 4), and log tables (step 5).
 
 What these tests hold the script to: the live database is written only by a
 single os.replace of a checked staging copy, after a yes, with a backup that
@@ -25,6 +25,10 @@ name, value), with `active` and `isdefault` each marking one row per setting.
 The versioned tests use a small `roi`-shaped table matched by rowid, in each
 of its situations: the Pi ahead, the desktop ahead, only flags differing,
 and both sides having added rows.
+
+The log tests check that rows are matched by content (repeats counted), the
+Pi's new rows are appended after the desktop's, and a second run finds
+nothing more to do.
 
 The databases are tiny `samples` tables made in a temporary folder.  The
 check for a running Colorimeter program is replaced by a stub, so a program
@@ -614,7 +618,7 @@ class TableKindTest(unittest.TestCase):
         "versioned": "CREATE TABLE t (rowid INTEGER PRIMARY KEY, led TEXT, "
                      "active INTEGER); CREATE UNIQUE INDEX ux "
                      "ON t (led, active)",
-        "other": "CREATE TABLE t (rowid INTEGER PRIMARY KEY, note TEXT)",
+        "log": "CREATE TABLE t (rowid INTEGER PRIMARY KEY, note TEXT)",
     }
 
     def kind(self, ddl):
@@ -905,6 +909,102 @@ class VersionedTableTest(MergeRun, unittest.TestCase):
     def test_rowid_ranges(self):
         self.assertEqual(merge.rowid_ranges([41, 43, 42, 80, 7]),
                          "7, 41-43, 80")
+
+
+def make_log(path: Path, rows, ddl="CREATE TABLE lg (rowid INTEGER PRIMARY "
+             "KEY, msg TEXT, n INTEGER)") -> None:
+    """rows: (rowid, msg, n) in a log-shaped table."""
+    con = sqlite3.connect(path)
+    con.execute(ddl)
+    con.executemany("INSERT INTO lg VALUES (?, ?, ?)", rows)
+    con.commit()
+    con.close()
+
+
+class LogTableTest(MergeRun, unittest.TestCase):
+    """
+    Desktop: A, B.   Pi: A, C, C (a repeat), all under clashing rowids.
+    """
+
+    def setUp(self):
+        self.make_folder()
+        make_log(self.live, [(1, "A", 1), (2, "B", 2)])
+        make_log(self.pi, [(1, "A", 1), (2, "C", 3), (3, "C", 3)])
+
+    def rows(self):
+        return self.query("SELECT rowid, msg, n FROM lg ORDER BY rowid")
+
+    def test_kind_and_plan(self):
+        rcon, lcon = sqlite3.connect(self.pi), sqlite3.connect(self.live)
+        try:
+            self.assertEqual(merge.table_kind(rcon, lcon, "lg"), ("log", None))
+            plan = merge.plan_log(rcon, lcon, "lg", ["msg", "n"])
+        finally:
+            rcon.close()
+            lcon.close()
+        self.assertEqual((plan.same, plan.appends, plan.local_only),
+                         (1, [("C", 3), ("C", 3)], 1))
+
+    def test_append_after_the_desktops_rows(self):
+        self.assertEqual(self.run_main("--table", "lg",
+                                       ask=Answers("a", "y")), 0)
+        self.assertEqual(self.rows(), [(1, "A", 1), (2, "B", 2),
+                                       (3, "C", 3), (4, "C", 3)])
+
+    def test_second_run_finds_nothing_more(self):
+        self.run_main("--table", "lg", ask=Answers("a", "y"))
+        before = self.live.read_bytes()
+        self.assertEqual(self.run_main("--table", "lg", ask=Answers()), 0)
+        self.assertIn("nothing to do", self.stdout)
+        self.assertEqual(self.live.read_bytes(), before)
+
+    def test_replace_drops_the_desktops_own(self):
+        ask = Answers("m", "y")
+        self.assertEqual(self.run_main("--table", "lg", ask=ask), 0)
+        self.assertIn("drops the desktop's 1 row(s)", ask.prompts[0])
+        self.assertEqual(self.rows(), [(1, "A", 1), (2, "C", 3), (3, "C", 3)])
+
+    def test_skip(self):
+        before = self.live.read_bytes()
+        self.assertEqual(self.run_main("--table", "lg", ask=Answers("s")), 0)
+        self.assertEqual(self.live.read_bytes(), before)
+
+    def test_mode_mirror_replaces_unasked(self):
+        self.assertEqual(self.run_main("--table", "lg", "--mode", "mirror",
+                                       ask=Answers("y")), 0)
+        self.assertEqual(self.rows(), [(1, "A", 1), (2, "C", 3), (3, "C", 3)])
+
+
+class RowidAliasTest(MergeRun, unittest.TestCase):
+    """An INTEGER PRIMARY KEY under another name is the rowid: never matched."""
+
+    def setUp(self):
+        self.make_folder()
+
+    def test_log_with_id_column(self):
+        ddl = "CREATE TABLE lg (id INTEGER PRIMARY KEY, msg TEXT, n INTEGER)"
+        make_log(self.live, [(1, "A", 1)], ddl)
+        make_log(self.pi, [(7, "A", 1), (1, "C", 3)], ddl)
+        self.assertEqual(self.run_main("--table", "lg",
+                                       ask=Answers("a", "y")), 0)
+        self.assertEqual(self.query("SELECT id, msg FROM lg ORDER BY id"),
+                         [(1, "A"), (2, "C")])
+
+    def test_keyed_with_id_column(self):
+        ddl = ("CREATE TABLE eq (id INTEGER PRIMARY KEY, code TEXT UNIQUE, "
+               "v TEXT)")
+        for path, rows in ((self.live, [(1, "G1", "x")]),
+                           (self.pi, [(5, "G1", "x"), (1, "G2", "y")])):
+            con = sqlite3.connect(path)
+            con.execute(ddl)
+            con.executemany("INSERT INTO eq VALUES (?, ?, ?)", rows)
+            con.commit()
+            con.close()
+        self.assertEqual(self.run_main("--table", "eq",
+                                       ask=Answers("a", "y")), 0)
+        self.assertIn("1 to add, 1 the same, 0 differing", self.stdout)
+        self.assertEqual(self.query("SELECT id, code FROM eq ORDER BY id"),
+                         [(1, "G1"), (2, "G2")])
 
 
 class ColumnDefinitionTest(unittest.TestCase):
