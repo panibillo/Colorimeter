@@ -2,7 +2,7 @@
 """
 Unit tests for desktop/merge_pi_db.py: the safety layer (step 1), the
 schema comparison (step 2), keyed tables (step 3), settings and versioned
-tables (step 4), and log tables (step 5).
+tables (step 4), log tables (step 5), and the merge base (step 6).
 
 What these tests hold the script to: the live database is written only by a
 single os.replace of a checked staging copy, after a yes, with a backup that
@@ -29,6 +29,12 @@ and both sides having added rows.
 The log tests check that rows are matched by content (repeats counted), the
 Pi's new rows are appended after the desktop's, and a second run finds
 nothing more to do.
+
+The merge-base tests (step 6) check that the base is saved only after a
+completed, written (or already-equal) merge of a whole table, and that with
+it each kind of table tells which side changed what: a value only the Pi
+changed is suggested from the Pi, one only the desktop changed is kept, and
+rows the desktop deleted are not brought back unless chosen.
 
 The databases are tiny `samples` tables made in a temporary folder.  The
 check for a running Colorimeter program is replaced by a stub, so a program
@@ -857,7 +863,7 @@ class VersionedTableTest(MergeRun, unittest.TestCase):
         self.assertEqual(self.plan().situation, "desktop_ahead")
         self.assertEqual(self.run_main("--table", "v", ask=Answers("")), 0)
         self.assertEqual(self.rows(), desk)
-        self.assertIn("Push them to the Pi", self.stdout)
+        self.assertIn("Push it to the Pi", self.stdout)
 
     def test_desktop_ahead_replace_names_what_it_drops(self):
         make_versioned(self.live, self.BASE + [(4, "bound", 9.0, 0)])
@@ -872,9 +878,12 @@ class VersionedTableTest(MergeRun, unittest.TestCase):
         make_versioned(self.pi, [(1, "bound", 1.0, 1), (2, "bound", 2.0, 0),
                                  self.BASE[2]])
         self.assertEqual(self.plan().situation, "flags_only")
-        self.assertEqual(self.run_main("--table", "v", ask=Answers("k")), 0)
+        # --no-base: who changed the flags stays unknown on the second run
+        # too (MergeBaseTest covers what the base adds).
+        self.assertEqual(self.run_main("--table", "v", "--no-base",
+                                       ask=Answers("k")), 0)
         self.assertEqual(self.rows(), self.BASE)
-        self.assertEqual(self.run_main("--table", "v",
+        self.assertEqual(self.run_main("--table", "v", "--no-base",
                                        ask=Answers("p", "y")), 0)
         self.assertEqual([r[3] for r in self.rows()], [1, 0, 1])
 
@@ -885,9 +894,10 @@ class VersionedTableTest(MergeRun, unittest.TestCase):
         plan = self.plan()
         self.assertEqual(plan.situation, "diverged")
         self.assertEqual(plan.collisions, [4])
-        self.assertEqual(self.run_main("--table", "v", ask=Answers("")), 0)
+        self.assertEqual(self.run_main("--table", "v", "--no-base",
+                                       ask=Answers("")), 0)
         self.assertEqual(self.rows()[-1], (4, "desk", 4.0, 1))
-        self.assertEqual(self.run_main("--table", "v",
+        self.assertEqual(self.run_main("--table", "v", "--no-base",
                                        ask=Answers("m", "y")), 0)
         self.assertEqual(self.rows()[-1], (5, "pi", 5.5, 1))
 
@@ -1005,6 +1015,222 @@ class RowidAliasTest(MergeRun, unittest.TestCase):
         self.assertIn("1 to add, 1 the same, 0 differing", self.stdout)
         self.assertEqual(self.query("SELECT id, code FROM eq ORDER BY id"),
                          [(1, "G1"), (2, "G2")])
+
+
+def set_rows(path: Path, *statements) -> None:
+    """Run SQL statements on the db at `path` and commit."""
+    con = sqlite3.connect(path)
+    for stmt in statements:
+        con.execute(stmt)
+    con.commit()
+    con.close()
+
+
+class MergeBaseTest(MergeRun, unittest.TestCase):
+    """
+    The merge base: each table as the Pi had it at its last merge, saved
+    beside the live db, used to tell which side changed what.
+    """
+
+    def setUp(self):
+        self.make_folder()
+        self.base = self.dir / "colorimeter.pi-base.sqlite"
+        make_db(self.live, {"C1": "a", "C2": "b"})
+        make_db(self.pi, {"C1": "a", "C2": "b"})
+
+    def first_merge(self, table="samples"):
+        """A merge with nothing to do: saves the base without writing."""
+        live_bytes = self.live.read_bytes()
+        self.assertEqual(self.run_main("--table", table, ask=Answers()), 0)
+        self.assertEqual(self.live.read_bytes(), live_bytes)
+        self.assertTrue(self.base.is_file())
+
+    def base_rows(self, sql):
+        con = sqlite3.connect(self.base)
+        try:
+            return con.execute(sql).fetchall()
+        finally:
+            con.close()
+
+    # ── when it is saved ──────────────────────────────────────────────────
+
+    def test_saved_after_a_written_merge(self):
+        set_rows(self.pi, "INSERT INTO samples (samp_no, manual_read) "
+                          "VALUES ('C3', 'c')")
+        self.assertEqual(self.run_main("--table", "samples",
+                                       ask=Answers("a", "y")), 0)
+        self.assertIn("no merge base yet", self.stdout)
+        self.assertEqual(self.base_rows(
+            "SELECT samp_no FROM samples ORDER BY 1"),
+            [("C1",), ("C2",), ("C3",)])
+        [(tbl, source)] = self.base_rows(
+            "SELECT tbl, source FROM _merge_base")
+        self.assertEqual((tbl, Path(source)), ("samples", self.pi))
+
+    def test_not_saved_when_nothing_was_settled_or_written(self):
+        set_rows(self.pi, "UPDATE samples SET manual_read = 'z' "
+                          "WHERE samp_no = 'C1'")
+        cases = [(("--dry-run",), Answers()),
+                 ((), Answers("s")),                    # skipped
+                 ((), Answers("r", "p", "n")),          # not written
+                 (("C1",), Answers("a", "y")),          # some keys only
+                 (("--no-base",), Answers("a", "y"))]
+        for extra, ask in cases:
+            with self.subTest(extra=extra):
+                self.run_main("--table", "samples", *extra, ask=ask)
+                self.assertFalse(self.base.exists())
+        self.assertEqual(list(self.dir.glob("*.merging*")), [])
+
+    def test_damaged_base_is_ignored(self):
+        self.base.write_bytes(b"not a database" * 100)
+        set_rows(self.pi, "UPDATE samples SET manual_read = 'z' "
+                          "WHERE samp_no = 'C1'")
+        self.assertEqual(self.run_main("--table", "samples", "--dry-run",
+                                       ask=Answers()), 0)
+        self.assertIn("damaged and is ignored", self.stdout)
+        self.assertNotIn("changed on", self.stdout)
+
+    def test_list_tables_shows_last_merged(self):
+        self.first_merge()
+        self.run_main("--list-tables", ask=Answers())
+        line = next(l for l in self.stdout.splitlines()
+                    if l.startswith("samples"))
+        self.assertRegex(line, r"\d{4}-\d\d-\d\d \d\d:\d\d")
+
+    # ── keyed tables ──────────────────────────────────────────────────────
+
+    def test_keyed_side_decides_the_suggestion(self):
+        self.first_merge()
+        # Only the Pi changed C1: the Pi's value is suggested and taken.
+        set_rows(self.pi, "UPDATE samples SET manual_read = 'pi' "
+                          "WHERE samp_no = 'C1'")
+        self.assertEqual(self.run_main("--table", "samples",
+                                       ask=Answers("a", "y")), 0)
+        self.assertIn("C1 manual_read  (changed on the Pi)", self.stdout)
+        self.assertEqual(read_samples(self.live)["C1"], "pi")
+        # Only the desktop changed C2: kept without asking.
+        set_rows(self.live, "UPDATE samples SET manual_read = 'desk' "
+                            "WHERE samp_no = 'C2'")
+        self.assertEqual(self.run_main("--table", "samples", ask=Answers()),
+                         0)
+        self.assertIn("changed only on the desktop since the last merge, "
+                      "kept: C2 manual_read", self.stdout)
+        self.assertIn("nothing to do", self.stdout)
+        self.assertEqual(read_samples(self.live)["C2"], "desk")
+        # --no-base shows it as a plain difference again.
+        self.run_main("--table", "samples", "--dry-run", "--no-base",
+                      ask=Answers())
+        self.assertIn("-> desktop: desk", self.stdout)
+        # Both changed C2: a real conflict, the desktop's suggested.
+        set_rows(self.pi, "UPDATE samples SET manual_read = 'pi2' "
+                          "WHERE samp_no = 'C2'")
+        self.run_main("--table", "samples", "--dry-run", ask=Answers())
+        self.assertIn("C2 manual_read  (changed on both sides)", self.stdout)
+        self.assertIn("-> desktop: desk", self.stdout)
+
+    def test_keyed_pi_clearing_a_value_is_suggested(self):
+        self.first_merge()
+        set_rows(self.pi, "UPDATE samples SET manual_read = NULL "
+                          "WHERE samp_no = 'C1'")
+        self.run_main("--table", "samples", "--dry-run", ask=Answers())
+        self.assertIn("-> Pi:      (empty)", self.stdout)
+
+    def test_keyed_row_deleted_on_the_desktop_is_not_brought_back(self):
+        self.first_merge()
+        set_rows(self.live, "DELETE FROM samples WHERE samp_no = 'C2'")
+        live_bytes = self.live.read_bytes()
+        self.assertEqual(self.run_main("--table", "samples",
+                                       ask=Answers("a")), 0)
+        self.assertIn("the desktop deleted since the last merge", self.stdout)
+        self.assertEqual(self.live.read_bytes(), live_bytes)
+        self.assertEqual(self.run_main("--table", "samples",
+                                       ask=Answers("b", "y")), 0)
+        self.assertEqual(read_samples(self.live), {"C1": "a", "C2": "b"})
+
+    def test_keyed_row_deleted_on_the_pi_is_kept(self):
+        self.first_merge()
+        set_rows(self.pi, "DELETE FROM samples WHERE samp_no = 'C2'")
+        self.run_main("--table", "samples", ask=Answers())
+        self.assertIn("the Pi deleted since the last merge, kept on the "
+                      "desktop: C2", self.stdout)
+        self.assertIn("C2", read_samples(self.live))
+
+    # ── settings ──────────────────────────────────────────────────────────
+
+    def test_settings_flag_moved_on_the_pi_is_suggested(self):
+        rows = [(1, "a", "x", "1", 1, 1), (2, "a", "x", "2", 0, 0)]
+        for path in (self.live, self.pi):
+            path.unlink()
+            make_config(path, rows)
+        self.first_merge("config")
+        set_rows(self.pi, "UPDATE config SET active = 0 WHERE rowid = 1",
+                 "UPDATE config SET active = 1 WHERE rowid = 2")
+        self.assertEqual(self.run_main("--table", "config",
+                                       ask=Answers("a", "y")), 0)
+        self.assertIn("a.x [active]  (changed on the Pi)", self.stdout)
+        self.assertEqual(self.query("SELECT value FROM config "
+                                    "WHERE active = 1"), [("2",)])
+
+    def test_settings_flag_moved_on_the_desktop_is_kept_unasked(self):
+        rows = [(1, "a", "x", "1", 1, 1), (2, "a", "x", "2", 0, 0)]
+        for path in (self.live, self.pi):
+            path.unlink()
+            make_config(path, rows)
+        self.first_merge("config")
+        set_rows(self.live, "UPDATE config SET active = 0 WHERE rowid = 1",
+                 "UPDATE config SET active = 1 WHERE rowid = 2")
+        self.assertEqual(self.run_main("--table", "config", ask=Answers()),
+                         0)
+        self.assertIn("kept: a.x [active]", self.stdout)
+        self.assertEqual(self.query("SELECT value FROM config "
+                                    "WHERE active = 1"), [("2",)])
+
+    # ── versioned ─────────────────────────────────────────────────────────
+
+    def test_versioned_each_side_changed_different_rows(self):
+        base = VersionedTableTest.BASE
+        for path in (self.live, self.pi):
+            path.unlink()
+            make_versioned(path, base)
+        self.first_merge("v")
+        # The Pi retired row 2; the desktop added row 4.
+        set_rows(self.pi, "UPDATE v SET active = 0 WHERE rowid = 2")
+        set_rows(self.live, "INSERT INTO v VALUES (4, 'bound', 9.0, 1)")
+        self.assertEqual(self.run_main("--table", "v",
+                                       ask=Answers("a", "y")), 0)
+        self.assertIn("Each side changed different rows", self.stdout)
+        self.assertEqual(self.query("SELECT rowid, active FROM v ORDER BY 1"),
+                         [(1, 0), (2, 0), (3, 1), (4, 1)])
+
+    def test_versioned_flag_changed_on_the_desktop_is_kept(self):
+        base = VersionedTableTest.BASE
+        for path in (self.live, self.pi):
+            path.unlink()
+            make_versioned(path, base)
+        self.first_merge("v")
+        set_rows(self.live, "UPDATE v SET active = 1 WHERE rowid = 1")
+        self.assertEqual(self.run_main("--table", "v", ask=Answers()), 0)
+        self.assertIn("Only the desktop changed this table since the last "
+                      "merge", self.stdout)
+        self.assertEqual(self.query("SELECT active FROM v WHERE rowid = 1"),
+                         [(1,)])
+
+    # ── log ───────────────────────────────────────────────────────────────
+
+    def test_log_rows_deleted_on_the_desktop_are_not_appended_again(self):
+        for path in (self.live, self.pi):
+            path.unlink()
+        make_log(self.live, [(1, "A", 1)])
+        make_log(self.pi, [(1, "A", 1), (2, "B", 2)])
+        self.assertEqual(self.run_main("--table", "lg",
+                                       ask=Answers("a", "y")), 0)
+        set_rows(self.live, "DELETE FROM lg WHERE msg = 'B'")
+        set_rows(self.pi, "INSERT INTO lg VALUES (3, 'C', 3)")
+        self.assertEqual(self.run_main("--table", "lg",
+                                       ask=Answers("a", "y")), 0)
+        self.assertIn("1 Pi row(s) the desktop deleted", self.stdout)
+        self.assertEqual(self.query("SELECT msg FROM lg ORDER BY rowid"),
+                         [("A",), ("C",)])
 
 
 class ColumnDefinitionTest(unittest.TestCase):

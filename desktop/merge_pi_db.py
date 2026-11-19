@@ -65,6 +65,35 @@ In every kind, a column that is the rowid under another name (a single
 INTEGER PRIMARY KEY) is treated like the rowid: never compared or copied,
 because its values differ between the databases.
 
+The merge base: which side changed what
+--------------------------------------
+Two copies alone can't say whether a value differs because the Pi changed
+it or the desktop did.  So after each merge the Pi's version of every table
+that was fully merged is saved in `src/colorimeter.pi-base.sqlite` (beside
+the live db; not under version control).  The next merge compares both sides
+with it:
+
+  * keyed and settings tables: a field or flag only the Pi changed is
+    suggested from the Pi; one only the desktop changed is kept without
+    asking (named in one line; `--no-base` to review it); one both changed
+    is listed as "changed on both sides" with the desktop's suggested.  A Pi row the desktop deleted is not added back unless
+    chosen ('b'); a desktop row the Pi deleted is kept.
+  * versioned tables: rows and flags changed on one side are told apart
+    from rows both sides added, so "each side changed different rows" can
+    be merged (take the Pi's changes, keep the desktop's) instead of
+    forcing one side's whole table.  When only the desktop changed the
+    table, it is kept without asking (`--mode mirror` takes the Pi's).
+  * log tables: Pi rows the desktop deleted are not appended again.
+
+A table counts as fully merged when every difference was decided (applied,
+or knowingly kept), the run was written or had nothing to write, and it was
+not limited to some keys.  Skipped tables, dry runs and runs answered "no"
+leave the base as it was.  Without a base (the first merge, or after
+deleting it), the two-sided rules above apply.  After pushdb.sh, or after
+restoring the desktop db from a backup, delete the base, since it no longer
+matches what the two sides last agreed on.  `--no-base` neither uses nor
+updates it.
+
 `--mode keyed` forces matching on a natural key; `--mode mirror` replaces
 the whole local table with the Pi's, rowids and all, without asking (it
 discards desktop-only rows).  Key values on the
@@ -479,6 +508,143 @@ def pi_copy(args) -> Iterator[Path]:
         yield dest
 
 
+# ── The merge base: each table as the Pi had it at its last merge ──────────
+
+#: The base file is `<db stem>` + this, beside the live db:
+#: src/colorimeter.pi-base.sqlite.  Not a RAM-drive file: it must outlive a
+#: reboot, or the next merge loses track of which side changed what.
+BASE_SUFFIX = ".pi-base.sqlite"
+
+#: Table in the base file recording when each table was saved, and from
+#: which Pi copy.
+BASE_META = "_merge_base"
+
+#: Why a value differs, from comparing both sides with the base.
+SIDE_TEXT = {"pi": "changed on the Pi", "desktop": "changed on the desktop",
+             "both": "changed on both sides"}
+
+#: A value the base can't supply: the table, row or column isn't in it.
+_ABSENT = object()
+
+
+def base_path(live: Path) -> Path:
+    """Where the merge base for `live` is kept."""
+    return live.with_name(live.stem + BASE_SUFFIX)
+
+
+def open_base(path: Path) -> sqlite3.Connection | None:
+    """
+    Open the merge base read-only, or None if there is none to use.
+
+    A damaged base is reported and ignored: it only steers suggestions, so
+    the merge goes on comparing the two sides alone.
+    """
+    if not path.is_file():
+        print(f"Note: no merge base yet ({path.name}), so which side changed "
+              f"a value can't be told; suggestions favor the desktop.  It is "
+              f"saved after this merge is written.")
+        return None
+    con = sqlite3.connect(ro_uri(path), uri=True)
+    try:
+        ok = con.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+    except sqlite3.DatabaseError:
+        ok = False
+    if not ok:
+        con.close()
+        print(f"Warning: the merge base {path.name} is damaged and is "
+              f"ignored.  Delete it; a new one is saved after this merge.")
+        return None
+    return con
+
+
+def base_tables(bcon: sqlite3.Connection | None) -> dict[str, tuple[str, str]]:
+    """{table: (source, saved_at)} for every table the base holds."""
+    if bcon is None or BASE_META not in table_names(bcon):
+        return {}
+    return {t: (src, at) for t, src, at in bcon.execute(
+        f'SELECT tbl, source, saved_at FROM "{BASE_META}"')}
+
+
+def base_has(bcon: sqlite3.Connection | None, table: str,
+             cols: list[str]) -> bool:
+    """True if the base holds `table` with every column in `cols`."""
+    if table not in base_tables(bcon):
+        return False
+    return set(cols) <= set(table_columns(bcon, table))
+
+
+def same_value(a: object, b: object) -> bool:
+    """Equal, counting NULL and blank text as the same (nothing recorded)."""
+    return a == b or (is_blank(a) and is_blank(b))
+
+
+def changed_side(local: object, pi: object, base: object) -> str | None:
+    """
+    Which side changed a value since the last merge.
+
+    Returns:
+        'pi' if the desktop still has the base's value, 'desktop' if the Pi
+        does, 'both' if neither does, or None if the base has no value
+        (`_ABSENT`) to tell by.
+    """
+    if base is _ABSENT:
+        return None
+    if same_value(local, base):
+        return "pi"
+    if same_value(pi, base):
+        return "desktop"
+    return "both"
+
+
+def save_base(path: Path, rcon: sqlite3.Connection, tables: list[str],
+              source: str) -> None:
+    """
+    Record `tables` as the Pi has them now, after a completed merge.
+
+    Each table is copied whole (rowids kept) from the Pi copy into a staging
+    copy of the base, which is then swapped in, so a failure leaves the old
+    base as it was.  Tables not named keep their earlier base.  Failing
+    here never undoes the merge: it is reported, and the next merge just
+    has less to go on.
+    """
+    if not tables:
+        return
+    tmp = path.with_name(path.name + STAGING_SUFFIX)
+    remove_staging(tmp)
+    try:
+        dst = sqlite3.connect(tmp, isolation_level=None)
+        try:
+            if path.is_file():
+                src = sqlite3.connect(ro_uri(path), uri=True)
+                try:
+                    src.backup(dst)
+                finally:
+                    src.close()
+            dst.execute(f'CREATE TABLE IF NOT EXISTS "{BASE_META}" ('
+                        f'tbl TEXT PRIMARY KEY, source TEXT, saved_at TEXT)')
+            now = datetime.now().isoformat(timespec="seconds")
+            dst.execute("BEGIN")
+            for t in tables:
+                sql = rcon.execute("SELECT sql FROM sqlite_master WHERE "
+                                   "type = 'table' AND name = ?",
+                                   (t,)).fetchone()[0]
+                dst.execute(f'DROP TABLE IF EXISTS "{t}"')
+                dst.execute(sql)
+                copy_whole_table(rcon, dst, t)
+                dst.execute(f'INSERT OR REPLACE INTO "{BASE_META}" '
+                            f'VALUES (?, ?, ?)', (t, source, now))
+            dst.execute("COMMIT")
+        finally:
+            dst.close()
+        os.replace(tmp, path)
+    except (sqlite3.Error, OSError, TypeError) as e:
+        remove_staging(tmp)
+        print(f"Warning: couldn't save the merge base {path.name} ({e}).  "
+              f"The merge itself is written.")
+        return
+    print(f"    saved the merge base for {', '.join(tables)} in {path.name}")
+
+
 # ── Asking the user ────────────────────────────────────────────────────────
 
 #: Answer offered in every step's choices that stops the whole run.
@@ -491,6 +657,24 @@ MAX_BAD_ANSWERS = 10
 
 class SkipStep(Exception):
     """The user chose to skip the current step; undo what it did so far."""
+
+
+@dataclass(frozen=True)
+class StepResult:
+    """
+    How one table's step ended.
+
+    Attributes:
+        written: Rows written (0 for a dry run).
+        settled: True if every difference was decided (applied, kept, or
+            there was nothing to do), so the merge base may record this
+            table as merged.  False if it was skipped or SQLite refused it.
+    """
+    written: int
+    settled: bool
+
+
+SKIPPED = StepResult(0, False)
 
 
 def choose(ask: Callable[[str], str], question: str,
@@ -1231,9 +1415,13 @@ class FieldDiff:
         local: The desktop's value.
         pi: The Pi's value.
         suggest: 'p' (take the Pi's) or 'l' (keep the desktop's): the
-            side that has a value when the other is blank, otherwise the
-            desktop, so a real conflict changes nothing unless chosen.
+            side that changed it since the last merge, if the merge base
+            tells; otherwise the side that has a value when the other is
+            blank, otherwise the desktop, so a real conflict changes
+            nothing unless chosen.
         choice: What will be done; starts as `suggest`.
+        side: Who changed it since the last merge ('pi', 'desktop' or
+            'both'), or None if the base can't tell.
     """
     label: str
     where: tuple
@@ -1242,6 +1430,7 @@ class FieldDiff:
     pi: object
     suggest: str
     choice: str = ""
+    side: str | None = None
 
     def __post_init__(self):
         self.choice = self.choice or self.suggest
@@ -1250,6 +1439,43 @@ class FieldDiff:
     def blank_side(self) -> bool:
         """True if one side is blank, so there is no real disagreement."""
         return is_blank(self.local) or is_blank(self.pi)
+
+    @property
+    def heading(self) -> str:
+        """'C1045 test_equip', plus who changed it when that is known."""
+        why = f"  ({SIDE_TEXT[self.side]})" if self.side else ""
+        return f"{self.label} {self.column}{why}"
+
+
+def to_ask(diffs: list[FieldDiff]) -> list[FieldDiff]:
+    """
+    The differences that need a decision: all but those only the desktop
+    changed since the last merge.  Those are the desktop's own edits, not
+    conflicts; they are kept without asking (--no-base to review them).
+    """
+    return [d for d in diffs if d.side != "desktop"]
+
+
+def print_kept(diffs: list[FieldDiff]) -> None:
+    """One line naming the differences kept because only the desktop
+    changed them."""
+    kept = [f"{d.label} {d.column}" for d in diffs if d.side == "desktop"]
+    if kept:
+        print(f"  {len(kept)} value(s) changed only on the desktop since the "
+              f"last merge, kept: " + "; ".join(kept[:20])
+              + (" ..." if len(kept) > 20 else ""))
+
+
+def suggestion(local: object, side: str | None) -> str:
+    """
+    'p' or 'l' for a differing value: the side that changed it, if known;
+    otherwise the Pi's only when the desktop has nothing recorded.
+    """
+    if side == "pi":
+        return "p"
+    if side == "desktop":
+        return "l"
+    return "p" if is_blank(local) else "l"
 
 
 @dataclass
@@ -1267,6 +1493,11 @@ class KeyedPlan:
         same: Rows both have with every shared field equal.
         local_only: Labels of desktop rows the Pi lacks (kept).
         missing: Requested keys the Pi doesn't have.
+        readds: Pi rows the desktop deleted since the last merge (the base
+            has them).  Not added back unless chosen.
+        gone_on_pi: Labels of desktop rows the Pi deleted since the last
+            merge (kept: nothing is ever deleted on the desktop).
+        has_base: The merge base holds this table.
     """
     table: str
     key: NaturalKey
@@ -1277,16 +1508,25 @@ class KeyedPlan:
     same: int = 0
     local_only: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
+    readds: list[dict] = field(default_factory=list)
+    gone_on_pi: list[str] = field(default_factory=list)
+    has_base: bool = False
 
     def label(self, row: dict) -> str:
         """The row's key as shown: 'C1045', or 'capture / bus_margin / 1.3'."""
         return " / ".join(str(row[c]) for c in self.key.columns)
 
+    def all_applied(self, added: int, updated: int) -> bool:
+        """True if apply_keyed wrote every insert and chosen update."""
+        chosen = {d.where for d in self.diffs if d.choice == "p"}
+        return added == len(self.inserts) and updated == len(chosen)
+
 
 def plan_keyed(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
                table: str, key: NaturalKey, cols: list[str],
-               local_only_cols: list[str],
-               wanted: list[str]) -> KeyedPlan:
+               local_only_cols: list[str], wanted: list[str],
+               bcon: sqlite3.Connection | None = None,
+               hold_back_readds: bool = True) -> KeyedPlan:
     """
     Compare a keyed table row by row and field by field.  Changes nothing.
 
@@ -1298,6 +1538,11 @@ def plan_keyed(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
         cols: Columns both databases have.
         local_only_cols: Columns only the desktop has.
         wanted: Key values to merge (single-column keys only); [] = all.
+        bcon: The merge base, or None.  With it, each differing field
+            says which side changed it, and Pi rows the desktop deleted
+            since the last merge are held back.
+        hold_back_readds: False to add such rows anyway (a settings table,
+            whose rows are history a flag may point at).
 
     Returns:
         The plan.
@@ -1308,40 +1553,52 @@ def plan_keyed(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
               f'FROM "{table}" ORDER BY '
               + ", ".join(f'"{c}"' for c in key.columns))
 
-    def keyed(rows):
+    def keyed(rows, row_dicts=False):
         out = {}
         for r in rows:
-            row = dict(zip(names, r))
+            row = r if row_dicts else dict(zip(names, r))
             out[tuple(fold(row[c], coll) for c, coll
                       in zip(key.columns, key.collations))] = row
         return out
 
     pi_rows = keyed(rcon.execute(select))
     local_rows = keyed(lcon.execute(select))
+    base_rows = {}
+    if base_has(bcon, table, list(key.columns)):
+        plan.has_base = True
+        have = set(table_columns(bcon, table))
+        bnames = [c for c in names if c in have]
+        base_rows = keyed((dict(zip(bnames, r)) for r in bcon.execute(
+            f'SELECT {quote_list(bnames)} FROM "{table}"')), row_dicts=True)
     if wanted:
         coll = key.collations[0]
         want = {(fold(w, coll),): w for w in wanted}
         plan.missing = [w for k, w in want.items() if k not in pi_rows]
         pi_rows = {k: v for k, v in pi_rows.items() if k in want}
     else:
-        plan.local_only = [plan.label(row) for k, row in local_rows.items()
-                           if k not in pi_rows]
+        for k, row in local_rows.items():
+            if k not in pi_rows:
+                (plan.gone_on_pi if k in base_rows
+                 else plan.local_only).append(plan.label(row))
 
     for k, prow in pi_rows.items():
         lrow = local_rows.get(k)
+        brow = base_rows.get(k)
         if lrow is None:
-            plan.inserts.append(prow)
+            if brow is not None and hold_back_readds:
+                plan.readds.append(prow)
+            else:
+                plan.inserts.append(prow)
             continue
         row_diffs = []
         for c in cols:
-            if c in key.columns or lrow[c] == prow[c]:
-                continue
-            if is_blank(lrow[c]) and is_blank(prow[c]):
+            if c in key.columns or same_value(lrow[c], prow[c]):
                 continue                    # NULL vs '': nothing either way
-            suggest = "p" if is_blank(lrow[c]) else "l"
+            side = changed_side(lrow[c], prow[c],
+                                brow.get(c, _ABSENT) if brow else _ABSENT)
             row_diffs.append(FieldDiff(
                 plan.label(lrow), tuple(lrow[c2] for c2 in key.columns),
-                c, lrow[c], prow[c], suggest))
+                c, lrow[c], prow[c], suggestion(lrow[c], side), side=side))
         if row_diffs:
             plan.diffs.extend(row_diffs)
         else:
@@ -1356,7 +1613,8 @@ LIST_LIMIT = 40
 def print_keyed_plan(plan: KeyedPlan) -> None:
     """Show what merging the table would do."""
     rows_differing = len({d.where for d in plan.diffs})
-    real = [d for d in plan.diffs if not d.blank_side]
+    asked = to_ask(plan.diffs)
+    real = [d for d in asked if not d.blank_side]
     print(f">>> {plan.table} (rows matched on {plan.key.label()}): "
           f"{len(plan.inserts)} to add, {plan.same} the same, "
           f"{rows_differing} differing")
@@ -1372,24 +1630,40 @@ def print_keyed_plan(plan: KeyedPlan) -> None:
             print(f"  note: the added rows have no "
                   f"{', '.join(plan.local_only_cols)} (desktop-only); "
                   f"fill it in afterwards if it matters")
-    if plan.diffs:
-        print(f"  {len(plan.diffs)} differing field(s), {len(real)} with a "
+    if asked:
+        print(f"  {len(asked)} differing field(s), {len(real)} with a "
               f"value on both sides.  '->' marks the suggestion:")
-        for d in plan.diffs[:LIST_LIMIT]:
-            mark_l, mark_p = ("->", "  ") if d.suggest == "l" else ("  ", "->")
-            print(f"    {d.label} {d.column}\n"
-                  f"      {mark_l} desktop: {show(d.local)}\n"
-                  f"      {mark_p} Pi:      {show(d.pi)}")
-        if len(plan.diffs) > LIST_LIMIT:
-            print(f"    ... and {len(plan.diffs) - LIST_LIMIT} more "
-                  f"(choose 'r' to see them all)")
+        print_diffs(asked)
+    print_kept(plan.diffs)
+    sep = ", " if len(plan.key.columns) == 1 else "; "
+
+    def listed(labels):
+        return sep.join(labels[:20]) + (" ..." if len(labels) > 20 else "")
+
     if plan.local_only:
-        sep = ", " if len(plan.key.columns) == 1 else "; "
         print(f"  {len(plan.local_only)} row(s) only on the desktop, kept: "
-              + sep.join(plan.local_only[:20])
-              + (" ..." if len(plan.local_only) > 20 else ""))
+              + listed(plan.local_only))
+    if plan.gone_on_pi:
+        print(f"  {len(plan.gone_on_pi)} row(s) the Pi deleted since the "
+              f"last merge, kept on the desktop: " + listed(plan.gone_on_pi))
+    if plan.readds:
+        print(f"  {len(plan.readds)} row(s) the desktop deleted since the "
+              f"last merge, not added back unless chosen: "
+              + listed([plan.label(r) for r in plan.readds]))
     for w in plan.missing:
         print(f"  {w}: not on the Pi")
+
+
+def print_diffs(diffs: list[FieldDiff]) -> None:
+    """List differences, '->' marking each suggestion, LIST_LIMIT at most."""
+    for d in diffs[:LIST_LIMIT]:
+        mark_l, mark_p = ("->", "  ") if d.suggest == "l" else ("  ", "->")
+        print(f"    {d.heading}\n"
+              f"      {mark_l} desktop: {show(d.local)}\n"
+              f"      {mark_p} Pi:      {show(d.pi)}")
+    if len(diffs) > LIST_LIMIT:
+        print(f"    ... and {len(diffs) - LIST_LIMIT} more (choose 'r' to "
+              f"see them all)")
 
 
 def review_diffs(diffs: list[FieldDiff], ask: Callable[[str], str]) -> None:
@@ -1409,7 +1683,7 @@ def review_diffs(diffs: list[FieldDiff], ask: Callable[[str], str]) -> None:
             continue
         answer = choose(
             ask,
-            f"  {d.label} {d.column}\n"
+            f"  {d.heading}\n"
             f"      desktop: {show(d.local)}\n"
             f"      Pi:      {show(d.pi)}",
             [("p", "Pi"), ("l", "desktop"), ("P", "Pi for all the rest"),
@@ -1483,40 +1757,43 @@ def apply_keyed(plan: KeyedPlan, lcon: sqlite3.Connection,
 
 
 def run_keyed_step(plan: KeyedPlan, lcon: sqlite3.Connection,
-                   ask: Callable[[str], str], dry_run: bool) -> int:
+                   ask: Callable[[str], str], dry_run: bool) -> StepResult:
     """
     Show the plan for one keyed table, ask, and apply what is chosen.
 
-    Choices: apply the suggestions, review each difference, skip the table,
-    or quit.  The whole table is applied inside one savepoint.
-
-    Returns:
-        Rows inserted plus rows updated (0 if skipped or a dry run).
+    Choices: apply the suggestions, review each difference, add back the
+    rows the desktop deleted (when there are any), skip the table, or quit.
+    The whole table is applied inside one savepoint.
 
     Raises:
         MergeAborted: The user quit.
     """
     print_keyed_plan(plan)
-    if not (plan.inserts or plan.diffs):
+    asked = to_ask(plan.diffs)
+    if not (plan.inserts or asked or plan.readds):
         print("  nothing to do")
-        return 0
+        return StepResult(0, True)
     if dry_run:
         print("  (dry run: nothing changed)")
-        return 0
-    options = [("a", "apply the suggestions" if plan.diffs
+        return StepResult(0, False)
+    options = [("a", "apply the suggestions" if asked or plan.readds
                 else "add the rows")]
-    if plan.diffs:
+    if asked:
         options.append(("r", "review each difference"))
+    if plan.readds:
+        options.append(("b", "apply them and add back the deleted rows"))
     options += [("s", "skip this table"), (QUIT, "quit, write nothing")]
     how = choose(ask, f"  {plan.table}:", options, "a")
     try:
         if how == "s":
             raise SkipStep
         if how == "r":
-            review_diffs(plan.diffs, ask)
+            review_diffs(asked, ask)
     except SkipStep:
         print(f"  {plan.table} skipped")
-        return 0
+        return SKIPPED
+    if how == "b":
+        plan.inserts += plan.readds
 
     lcon.execute("SAVEPOINT keyed_step")
     try:
@@ -1530,7 +1807,7 @@ def run_keyed_step(plan: KeyedPlan, lcon: sqlite3.Connection,
     print(f"  {plan.table}: {added} row(s) added, {updated} updated "
           f"({taken} field(s) taken from the Pi, "
           f"{len(plan.diffs) - taken} kept from the desktop)")
-    return added + updated
+    return StepResult(added + updated, plan.all_applied(added, updated))
 
 
 # ── Settings tables (config): rows plus one active value per setting ───────
@@ -1554,19 +1831,25 @@ class FlagDiff(FieldDiff):
 
 
 def plan_flags(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
-               table: str, spec: SettingsSpec) -> list[FlagDiff]:
+               table: str, spec: SettingsSpec,
+               bcon: sqlite3.Connection | None = None) -> list[FlagDiff]:
     """
     Compare, setting by setting, which row each flag marks.
 
     Groups are matched with the identity key's collations (config's role
     and name ignore case).
 
+    Args:
+        bcon: The merge base, or None.  With it, each difference says
+            which side moved the flag since the last merge.
+
     Returns:
         One FlagDiff per (setting, flag) that differs and that the Pi
-        flags, sorted by setting.  Suggestion: the Pi's if the desktop
-        flags no row, otherwise the desktop's.  A setting flagged only on
-        the desktop is not a difference: there is nothing to take from the
-        Pi, and offering "Pi" would only clear the desktop's flag.
+        flags, sorted by setting.  Suggestion: the side that moved the
+        flag, if the base tells; otherwise the Pi's if the desktop flags no
+        row, else the desktop's.  A setting flagged only on the desktop is
+        not a difference: there is nothing to take from the Pi, and
+        offering "Pi" would only clear the desktop's flag.
     """
     key = spec.identity
     coll = dict(zip(key.columns, key.collations))
@@ -1586,15 +1869,25 @@ def plan_flags(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
             return out
 
         pi, local = flagged(rcon), flagged(lcon)
+        has_base = base_has(bcon, table,
+                            list(rule.group) + list(key.columns) + [rule.flag])
+        base = flagged(bcon) if has_base else {}
+
+        def value(side):
+            return side and tuple(fold(v, coll[c]) for c, v
+                                  in zip(value_cols, side[1]))
+
         for gkey in sorted(set(pi) | set(local), key=str):
             p, l = pi.get(gkey), local.get(gkey)
-            p_val = p and tuple(fold(v, coll[c]) for c, v
-                                in zip(value_cols, p[1]))
-            l_val = l and tuple(fold(v, coll[c]) for c, v
-                                in zip(value_cols, l[1]))
+            p_val, l_val = value(p), value(l)
             if p_val == l_val or p is None:
                 continue
             group_vals = (p or l)[0]
+            side = None
+            if has_base:
+                b_val = value(base.get(gkey))
+                side = ("pi" if l_val == b_val else
+                        "desktop" if p_val == b_val else "both")
 
             def shown(side):
                 if side is None:
@@ -1605,7 +1898,7 @@ def plan_flags(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
             diffs.append(FlagDiff(
                 ".".join(str(v) for v in group_vals), tuple(group_vals),
                 f"[{rule.flag}]", shown(l), shown(p),
-                "p" if l is None else "l",
+                suggestion(l, side), side=side,
                 pi_identity=p[1], rule=rule))
     diffs.sort(key=lambda d: (d.label.lower(), d.column))
     return diffs
@@ -1615,16 +1908,12 @@ def print_flag_diffs(diffs: list[FlagDiff]) -> None:
     """List the settings whose flagged row differs."""
     if not diffs:
         return
-    print(f"  {len(diffs)} setting flag(s) differ.  '->' marks the "
-          f"suggestion:")
-    for d in diffs[:LIST_LIMIT]:
-        mark_l, mark_p = ("->", "  ") if d.suggest == "l" else ("  ", "->")
-        print(f"    {d.label} {d.column}\n"
-              f"      {mark_l} desktop: {show(d.local)}\n"
-              f"      {mark_p} Pi:      {show(d.pi)}")
-    if len(diffs) > LIST_LIMIT:
-        print(f"    ... and {len(diffs) - LIST_LIMIT} more (choose 'r' to "
-              f"see them all)")
+    asked = to_ask(diffs)
+    if asked:
+        print(f"  {len(asked)} setting flag(s) differ.  '->' marks the "
+              f"suggestion:")
+        print_diffs(asked)
+    print_kept(diffs)
 
 
 def apply_flags(table: str, spec: SettingsSpec, diffs: list[FlagDiff],
@@ -1661,7 +1950,7 @@ def apply_flags(table: str, spec: SettingsSpec, diffs: list[FlagDiff],
 
 def run_settings_step(plan: KeyedPlan, flag_diffs: list[FlagDiff],
                       spec: SettingsSpec, lcon: sqlite3.Connection,
-                      ask: Callable[[str], str], dry_run: bool) -> int:
+                      ask: Callable[[str], str], dry_run: bool) -> StepResult:
     """
     Merge a settings table: add the Pi's rows, then settle each flag.
 
@@ -1669,23 +1958,22 @@ def run_settings_step(plan: KeyedPlan, flag_diffs: list[FlagDiff],
     added with every flag 0; fields that differ on rows both have are asked
     about as in a keyed table; then, setting by setting, which row each
     flag marks.  All-or-nothing: if anything fails, the table is left as
-    it was.
-
-    Returns:
-        Rows written (0 if skipped, refused or a dry run).
+    it was.  Rows the desktop deleted since the last merge are added back
+    as history too (plan_keyed with hold_back_readds=False), since a flag
+    may point at one.
 
     Raises:
         MergeAborted: The user quit.
     """
     print_keyed_plan(plan)
     print_flag_diffs(flag_diffs)
-    diffs = plan.diffs + flag_diffs
+    diffs = to_ask(plan.diffs + flag_diffs)
     if not (plan.inserts or diffs):
         print("  nothing to do")
-        return 0
+        return StepResult(0, True)
     if dry_run:
         print("  (dry run: nothing changed)")
-        return 0
+        return StepResult(0, False)
     options = [("a", "apply the suggestions" if diffs else "add the rows")]
     if diffs:
         options.append(("r", "review each difference"))
@@ -1698,7 +1986,7 @@ def run_settings_step(plan: KeyedPlan, flag_diffs: list[FlagDiff],
             review_diffs(diffs, ask)
     except SkipStep:
         print(f"  {plan.table} skipped")
-        return 0
+        return SKIPPED
 
     lcon.execute("SAVEPOINT settings_step")
     try:
@@ -1710,7 +1998,7 @@ def run_settings_step(plan: KeyedPlan, flag_diffs: list[FlagDiff],
         lcon.execute("ROLLBACK TO settings_step")
         lcon.execute("RELEASE settings_step")
         print(f"  couldn't merge {plan.table} ({e}); it is left as it was")
-        return 0
+        return SKIPPED
     except BaseException:
         if lcon.in_transaction:
             lcon.execute("ROLLBACK")
@@ -1719,7 +2007,8 @@ def run_settings_step(plan: KeyedPlan, flag_diffs: list[FlagDiff],
     print(f"  {plan.table}: {added} row(s) added, {updated} updated, "
           f"{moved} setting flag(s) taken from the Pi, "
           f"{len(flag_diffs) - taken} kept from the desktop")
-    return added + updated + moved
+    return StepResult(added + updated + moved,
+                      plan.all_applied(added, updated))
 
 
 # ── Versioned tables (roi, exposure, layermodels): matched by rowid ────────
@@ -1741,10 +2030,18 @@ class VersionedPlan:
         pi_only: Pi rows whose rowid the desktop lacks, rowid first.
         local_only: Rowids only the desktop has.
         collisions: Rowids both have with different contents: both sides
-            added a row under the same number.
+            added a row under the same number, or one side edited it.
         flag_diffs: (rowid, desktop's active, Pi's active) for rows that
             are otherwise the same.
         same: Rows equal in every shared column.
+        has_base: The merge base holds this table with these columns.
+        sides: {rowid: 'pi' / 'desktop' / 'both'} for flag_diffs and
+            collisions the base has a row for: who changed the row since
+            the last merge.
+        pi_rows: {rowid: the Pi's row} for collisions, to take the Pi's.
+        readds: Rowids the desktop deleted since the last merge (the base
+            and the Pi have them); not added back.
+        gone_on_pi: Rowids the Pi deleted since the last merge (kept).
     """
     table: str
     cols: list[str]
@@ -1754,19 +2051,42 @@ class VersionedPlan:
     collisions: list[int] = field(default_factory=list)
     flag_diffs: list[tuple[int, object, object]] = field(default_factory=list)
     same: int = 0
+    has_base: bool = False
+    sides: dict[int, str] = field(default_factory=dict)
+    pi_rows: dict[int, tuple] = field(default_factory=dict)
+    readds: list[int] = field(default_factory=list)
+    gone_on_pi: list[int] = field(default_factory=list)
+
+    def changed_by(self, side: str) -> list[int]:
+        """Rowids in flag_diffs or collisions that `side` changed."""
+        return [r for r in [f[0] for f in self.flag_diffs] + self.collisions
+                if self.sides.get(r) == side]
+
+    @property
+    def open_collisions(self) -> list[int]:
+        """Collisions the base can't put down to one side."""
+        return [r for r in self.collisions
+                if self.sides.get(r) not in ("pi", "desktop")]
 
     @property
     def situation(self) -> str:
         """
-        'same', 'pi_ahead' (only the Pi added rows), 'desktop_ahead' (only
-        the desktop did), 'flags_only' (no new rows, some `active` flags
-        differ) or 'diverged' (both added rows).
+        'same', 'pi_ahead' (only the Pi changed the table), 'desktop_ahead'
+        (only the desktop did), 'both_ahead' (each changed different rows,
+        which the merge base shows), 'flags_only' (no new rows, some
+        `active` flags differ, who changed them unknown) or 'diverged'
+        (both added rows under the same rowids).
         """
-        if self.collisions or (self.pi_only and self.local_only):
+        if self.open_collisions or (self.pi_only and self.local_only
+                                    and not self.has_base):
             return "diverged"
-        if self.pi_only:
+        pi = bool(self.pi_only or self.changed_by("pi"))
+        desktop = bool(self.local_only or self.changed_by("desktop"))
+        if pi and desktop:
+            return "both_ahead"
+        if pi:
             return "pi_ahead"
-        if self.local_only:
+        if desktop:
             return "desktop_ahead"
         if self.flag_diffs:
             return "flags_only"
@@ -1774,26 +2094,49 @@ class VersionedPlan:
 
 
 def plan_versioned(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
-                   table: str, cols: list[str]) -> VersionedPlan:
-    """Compare a versioned table rowid by rowid.  Changes nothing."""
+                   table: str, cols: list[str],
+                   bcon: sqlite3.Connection | None = None) -> VersionedPlan:
+    """
+    Compare a versioned table rowid by rowid.  Changes nothing.
+
+    Args:
+        bcon: The merge base, or None.  With it, rows changed on only one
+            side are told apart from rows both sides added.
+    """
     flag = next((c for c in cols if c.lower() == "active"), None)
     plan = VersionedPlan(table, cols, flag)
     names = ["rowid"] + [f'"{c}"' for c in cols]
     sel = f'SELECT {", ".join(names)} FROM "{table}" ORDER BY rowid'
     pi = {r[0]: r for r in rcon.execute(sel)}
     local = {r[0]: r for r in lcon.execute(sel)}
+    base = {}
+    if base_has(bcon, table, cols):
+        plan.has_base = True
+        base = {r[0]: r for r in bcon.execute(sel)}
     fi = cols.index(flag) + 1 if flag else None
     for rowid, prow in pi.items():
-        lrow = local.get(rowid)
+        lrow, brow = local.get(rowid), base.get(rowid)
         if lrow is None:
-            plan.pi_only.append(prow)
-        elif lrow == prow:
+            if brow is None:
+                plan.pi_only.append(prow)
+            else:
+                plan.readds.append(rowid)
+            continue
+        if lrow == prow:
             plan.same += 1
-        elif fi and lrow[:fi] + lrow[fi + 1:] == prow[:fi] + prow[fi + 1:]:
+            continue
+        if fi and lrow[:fi] + lrow[fi + 1:] == prow[:fi] + prow[fi + 1:]:
             plan.flag_diffs.append((rowid, lrow[fi], prow[fi]))
         else:
             plan.collisions.append(rowid)
-    plan.local_only = [r for r in local if r not in pi]
+            plan.pi_rows[rowid] = prow
+        if brow is not None:
+            plan.sides[rowid] = ("pi" if brow == lrow else
+                                 "desktop" if brow == prow else "both")
+    for rowid in local:
+        if rowid not in pi:
+            (plan.gone_on_pi if rowid in base
+             else plan.local_only).append(rowid)
     return plan
 
 
@@ -1830,13 +2173,32 @@ def print_versioned_plan(plan: VersionedPlan) -> None:
               f"{plan.flag}: in force on the Pi but not the desktop: "
               f"{rowid_ranges(on_pi) or 'none'}; in force on the desktop "
               f"but not the Pi: {rowid_ranges(off_pi) or 'none'}")
+    for side in ("pi", "desktop", "both"):
+        rows = plan.changed_by(side)
+        if rows:
+            print(f"    {SIDE_TEXT[side]} since the last merge: rowids "
+                  f"{rowid_ranges(rows)}")
+    if plan.gone_on_pi:
+        print(f"  {len(plan.gone_on_pi)} row(s) the Pi deleted since the last "
+              f"merge, kept on the desktop: rowids "
+              f"{rowid_ranges(plan.gone_on_pi)}")
+    if plan.readds:
+        print(f"  {len(plan.readds)} row(s) the desktop deleted since the "
+              f"last merge, not added back: rowids "
+              f"{rowid_ranges(plan.readds)}")
     note = {
         "same": "  nothing to do",
-        "pi_ahead": "  The Pi added rows since the desktop's copy; "
-                    "suggestion: take them, with the Pi's active flags.",
-        "desktop_ahead": "  The desktop added rows the Pi lacks; "
-                         "suggestion: keep the desktop's.  Push them to the "
-                         "Pi (pushdb.sh) when they should be used there.",
+        "pi_ahead": ("  Only the Pi changed this table since the last "
+                     "merge" if plan.has_base else
+                     "  The Pi added rows the desktop lacks")
+                    + "; suggestion: take its new rows and flags.",
+        "desktop_ahead": ("  Only the desktop changed this table since the "
+                          "last merge" if plan.has_base else
+                          "  The desktop added rows the Pi lacks")
+                         + "; suggestion: keep the desktop's.  Push it to "
+                           "the Pi (pushdb.sh) when it should be used there.",
+        "both_ahead": "  Each side changed different rows; suggestion: take "
+                      "the Pi's changes and keep the desktop's.",
         "flags_only": f"  Only {plan.flag} flags differ, and which side "
                       f"changed them can't be told; suggestion: keep the "
                       f"desktop's.",
@@ -1848,9 +2210,11 @@ def print_versioned_plan(plan: VersionedPlan) -> None:
     print(note)
 
 
-def take_pi_rows(plan: VersionedPlan, lcon: sqlite3.Connection) -> int:
+def take_pi_rows(plan: VersionedPlan, lcon: sqlite3.Connection,
+                 rowids: set[int]) -> int:
     """
-    Add the Pi's new rows with their rowids and copy its `active` flags.
+    Add the Pi's new rows with their rowids, and take the Pi's version of
+    the differing rows in `rowids` (flags, or whole rows).
 
     Flags are cleared before rows are added and set after, so a unique
     index over active rows is never broken partway.
@@ -1859,10 +2223,17 @@ def take_pi_rows(plan: VersionedPlan, lcon: sqlite3.Connection) -> int:
         Rows written.
     """
     done = 0
+    flag_set = f'UPDATE "{plan.table}" SET "{plan.flag}" = ? WHERE rowid = ?'
     for rowid, _, pi_flag in plan.flag_diffs:
-        if not pi_flag:
-            lcon.execute(f'UPDATE "{plan.table}" SET "{plan.flag}" = ? '
-                         f'WHERE rowid = ?', (pi_flag, rowid))
+        if rowid in rowids and not pi_flag:
+            lcon.execute(flag_set, (pi_flag, rowid))
+            done += 1
+    for rowid in plan.collisions:
+        if rowid in rowids:
+            lcon.execute(
+                f'UPDATE "{plan.table}" SET '
+                + ", ".join(f'"{c}" = ?' for c in plan.cols)
+                + " WHERE rowid = ?", plan.pi_rows[rowid][1:] + (rowid,))
             done += 1
     names = ["rowid"] + [f'"{c}"' for c in plan.cols]
     lcon.executemany(
@@ -1870,29 +2241,29 @@ def take_pi_rows(plan: VersionedPlan, lcon: sqlite3.Connection) -> int:
         f'({", ".join("?" for _ in names)})', plan.pi_only)
     done += len(plan.pi_only)
     for rowid, _, pi_flag in plan.flag_diffs:
-        if pi_flag:
-            lcon.execute(f'UPDATE "{plan.table}" SET "{plan.flag}" = ? '
-                         f'WHERE rowid = ?', (pi_flag, rowid))
+        if rowid in rowids and pi_flag:
+            lcon.execute(flag_set, (pi_flag, rowid))
             done += 1
     return done
 
 
 def run_versioned_step(plan: VersionedPlan, rcon: sqlite3.Connection,
                        lcon: sqlite3.Connection, ask: Callable[[str], str],
-                       dry_run: bool) -> int:
+                       dry_run: bool) -> StepResult:
     """
     Show how a versioned table differs and do what the user picks.
 
     Choices depend on the situation (see VersionedPlan.situation):
-      pi_ahead       take the Pi's new rows and flags / skip
+      pi_ahead       take the Pi's changes / skip
       desktop_ahead  keep the desktop's / replace with the Pi's table
+                     (with a merge base: kept without asking, since the
+                     Pi changed nothing)
+      both_ahead     take the Pi's changes, keep the desktop's / keep the
+                     desktop's as it is / replace with the Pi's table
       flags_only     keep the desktop's flags / take the Pi's
       diverged       keep the desktop's / replace with the Pi's table
     and always quit.  Replacing lists the desktop rows it would drop.
     All-or-nothing per table.
-
-    Returns:
-        Rows written (0 if kept, skipped, refused or a dry run).
 
     Raises:
         MergeAborted: The user quit.
@@ -1900,10 +2271,15 @@ def run_versioned_step(plan: VersionedPlan, rcon: sqlite3.Connection,
     print_versioned_plan(plan)
     situation = plan.situation
     if situation == "same":
-        return 0
+        return StepResult(0, True)
+    if situation == "desktop_ahead" and plan.has_base:
+        # The desktop's own changes, with nothing new from the Pi: no
+        # question to ask.  --mode mirror still takes the Pi's table.
+        print(f"  {plan.table}: desktop's kept")
+        return StepResult(0, True)
     if dry_run:
         print("  (dry run: nothing changed)")
-        return 0
+        return StepResult(0, False)
     dropped = plan.local_only + plan.collisions
     replace_label = (f"replace with the Pi's table (drops desktop rowids "
                      f"{rowid_ranges(dropped)})" if dropped
@@ -1913,6 +2289,9 @@ def run_versioned_step(plan: VersionedPlan, rcon: sqlite3.Connection,
                       ("s", "skip this table")], "a"),
         "desktop_ahead": ([("k", "keep the desktop's"),
                            ("m", replace_label)], "k"),
+        "both_ahead": ([("a", "take the Pi's changes, keep the desktop's"),
+                        ("k", "keep the desktop's as it is"),
+                        ("m", replace_label)], "a"),
         "flags_only": ([("k", "keep the desktop's flags"),
                         ("p", "take the Pi's flags")], "k"),
         "diverged": ([("k", "keep the desktop's"),
@@ -1920,32 +2299,41 @@ def run_versioned_step(plan: VersionedPlan, rcon: sqlite3.Connection,
     }[situation]
     how = choose(ask, f"  {plan.table}:",
                  options + [(QUIT, "quit, write nothing")], default)
-    if how in ("s", "k"):
-        print(f"  {plan.table}: desktop's kept"
-              if how == "k" else f"  {plan.table} skipped")
-        return 0
+    if how == "s":
+        print(f"  {plan.table} skipped")
+        return SKIPPED
+    if how == "k":
+        print(f"  {plan.table}: desktop's kept")
+        return StepResult(0, True)
 
+    # Rows whose Pi version is taken: those only the Pi changed, plus, when
+    # the Pi alone moved on (or only flags differ and 'p' was chosen),
+    # flags the base can't attribute.
+    taken = set(plan.changed_by("pi"))
+    if situation in ("pi_ahead", "flags_only"):
+        taken |= {r for r, _, _ in plan.flag_diffs
+                  if plan.sides.get(r) not in ("pi", "desktop")}
     lcon.execute("SAVEPOINT versioned_step")
     try:
         if how == "m":
             done = replace_table(rcon, lcon, plan.table, plan.cols)
         else:
-            done = take_pi_rows(plan, lcon)
+            done = take_pi_rows(plan, lcon, taken)
         lcon.execute("RELEASE versioned_step")
     except sqlite3.Error as e:
         lcon.execute("ROLLBACK TO versioned_step")
         lcon.execute("RELEASE versioned_step")
         print(f"  couldn't change {plan.table} ({e}); it is left as it was")
-        return 0
+        return SKIPPED
     except BaseException:
         if lcon.in_transaction:
             lcon.execute("ROLLBACK")
         raise
     print(f"  {plan.table}: "
           + ("replaced with the Pi's table" if how == "m"
-             else f"{len(plan.pi_only)} row(s) added, "
-                  f"{len(plan.flag_diffs)} flag(s) taken from the Pi"))
-    return done
+             else f"{len(plan.pi_only)} row(s) added, {len(taken)} row(s) "
+                  f"taken from the Pi"))
+    return StepResult(done, True)
 
 
 # ── Log tables (exposure_log, data): append what the desktop lacks ─────────
@@ -1986,6 +2374,9 @@ class LogPlan:
         same: Rows both have.
         local_only: Desktop rows the Pi lacks (kept when appending).
         n_local: Rows on the desktop now.
+        readds: Pi rows the desktop deleted since the last merge (the base
+            has them); not appended again.
+        has_base: The merge base holds this table with these columns.
     """
     table: str
     cols: list[str]
@@ -1993,11 +2384,21 @@ class LogPlan:
     same: int = 0
     local_only: int = 0
     n_local: int = 0
+    readds: int = 0
+    has_base: bool = False
 
 
 def plan_log(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
-             table: str, cols: list[str]) -> LogPlan:
-    """Compare a log table by row content.  Changes nothing."""
+             table: str, cols: list[str],
+             bcon: sqlite3.Connection | None = None) -> LogPlan:
+    """
+    Compare a log table by row content.  Changes nothing.
+
+    Args:
+        bcon: The merge base, or None.  With it, Pi rows that were already
+            there at the last merge but are gone from the desktop count as
+            deleted on the desktop, and are not appended again.
+    """
     plan = LogPlan(table, cols)
     if not cols:
         return plan
@@ -2008,11 +2409,20 @@ def plan_log(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
         pi_rows = rcon.execute(sel).fetchall()
     local = Counter(lcon.execute(sel))
     plan.n_local = sum(local.values())
+    base = Counter()
+    if base_has(bcon, table, cols):
+        plan.has_base = True
+        base = Counter(bcon.execute(sel))
     unmatched = Counter(local)
     for row in pi_rows:
         if unmatched[row] > 0:
             unmatched[row] -= 1
             plan.same += 1
+            if base[row] > 0:
+                base[row] -= 1
+        elif base[row] > 0:
+            base[row] -= 1
+            plan.readds += 1
         else:
             plan.appends.append(row)
     plan.local_only = sum(unmatched.values())
@@ -2021,7 +2431,7 @@ def plan_log(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
 
 def run_log_step(plan: LogPlan, rcon: sqlite3.Connection,
                  lcon: sqlite3.Connection, all_cols: list[str],
-                 ask: Callable[[str], str], dry_run: bool) -> int:
+                 ask: Callable[[str], str], dry_run: bool) -> StepResult:
     """
     Show how a log table differs and append (or replace) as chosen.
 
@@ -2038,25 +2448,25 @@ def run_log_step(plan: LogPlan, rcon: sqlite3.Connection,
         ask: Shows a prompt and returns the answer.
         dry_run: Show, change nothing.
 
-    Returns:
-        Rows written (0 if skipped, refused or a dry run).
-
     Raises:
         MergeAborted: The user quit.
     """
     print(f">>> {plan.table} (log; rows matched by content): {plan.same} "
           f"the same, {len(plan.appends)} only on the Pi, "
           f"{plan.local_only} only on the desktop")
+    if plan.readds:
+        print(f"  {plan.readds} Pi row(s) the desktop deleted since the last "
+              f"merge, not appended again")
     if not plan.appends:
         print("  nothing to do")
-        return 0
+        return StepResult(0, True)
     print(f"  suggestion: append the Pi's {len(plan.appends)} row(s) after "
           f"the desktop's {plan.n_local}"
           + (f", keeping the desktop's {plan.local_only} of its own"
              if plan.local_only else ""))
     if dry_run:
         print("  (dry run: nothing changed)")
-        return 0
+        return StepResult(0, False)
     replace = ("replace with the Pi's table"
                + (f" (drops the desktop's {plan.local_only} row(s) of its "
                   f"own)" if plan.local_only else ""))
@@ -2066,7 +2476,7 @@ def run_log_step(plan: LogPlan, rcon: sqlite3.Connection,
                  "a")
     if how == "s":
         print(f"  {plan.table} skipped")
-        return 0
+        return SKIPPED
 
     lcon.execute("SAVEPOINT log_step")
     try:
@@ -2083,7 +2493,7 @@ def run_log_step(plan: LogPlan, rcon: sqlite3.Connection,
         lcon.execute("ROLLBACK TO log_step")
         lcon.execute("RELEASE log_step")
         print(f"  couldn't change {plan.table} ({e}); it is left as it was")
-        return 0
+        return SKIPPED
     except BaseException:
         if lcon.in_transaction:
             lcon.execute("ROLLBACK")
@@ -2091,13 +2501,14 @@ def run_log_step(plan: LogPlan, rcon: sqlite3.Connection,
     print(f"  {plan.table}: "
           + ("replaced with the Pi's table" if how == "m"
              else f"{done} row(s) appended"))
-    return done
+    return StepResult(done, True)
 
 
 def merge_table(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
                 table: str, cols: list[str], local_only: list[str],
                 mode: str | None, keys: list[str],
-                ask: Callable[[str], str], dry_run: bool) -> int:
+                ask: Callable[[str], str], dry_run: bool,
+                bcon: sqlite3.Connection | None = None) -> StepResult:
     """
     Merge one table, the way its schema calls for unless `mode` overrides.
 
@@ -2112,9 +2523,12 @@ def merge_table(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
         keys: Key values to limit a keyed table to; [] for all rows.
         ask: Shows a prompt and returns the answer.
         dry_run: Show, change nothing.
+        bcon: The merge base, or None: tells which side changed what.
 
     Returns:
-        Rows written.
+        Rows written, and whether the table was settled.  A merge limited
+        to some keys never counts as settled: the rest of the table wasn't
+        compared, so the base must not record it as merged.
 
     Raises:
         MergeAborted: The user quit, or the request doesn't fit the table.
@@ -2146,37 +2560,44 @@ def merge_table(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
 
     if kind == "keyed":
         plan = plan_keyed(rcon, lcon, table, layout, content, local_only,
-                          keys)
-        return run_keyed_step(plan, lcon, ask, dry_run)
+                          keys, bcon)
+        result = run_keyed_step(plan, lcon, ask, dry_run)
+        return StepResult(result.written, result.settled and not keys)
     if kind == "settings":
         plain = [c for c in content if c not in layout.flags]
         plan = plan_keyed(rcon, lcon, table, layout.identity, plain,
-                          local_only, [])
-        flag_diffs = plan_flags(rcon, lcon, table, layout)
+                          local_only, [], bcon, hold_back_readds=False)
+        flag_diffs = plan_flags(rcon, lcon, table, layout, bcon)
         return run_settings_step(plan, flag_diffs, layout, lcon, ask,
                                  dry_run)
     if kind == "versioned":
-        plan = plan_versioned(rcon, lcon, table, cols)
+        plan = plan_versioned(rcon, lcon, table, cols, bcon)
         return run_versioned_step(plan, rcon, lcon, ask, dry_run)
     if kind == "log":
-        plan = plan_log(rcon, lcon, table, content)
+        plan = plan_log(rcon, lcon, table, content, bcon)
         return run_log_step(plan, rcon, lcon, cols, ask, dry_run)
     print(f">>> {table}: mirror" + (" (dry run)" if dry_run else ""))
     before = lcon.total_changes
     do_mirror(rcon, lcon, table, cols, dry_run)
-    return lcon.total_changes - before
+    return StepResult(lcon.total_changes - before, not dry_run)
 
 
-def list_tables(rcon: sqlite3.Connection, lcon: sqlite3.Connection) -> None:
-    """Print both databases' tables and row counts side by side."""
+def list_tables(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
+                bcon: sqlite3.Connection | None = None) -> None:
+    """
+    Print both databases' tables and row counts side by side, with when
+    each was last merged (saved in the merge base).
+    """
     rt, lt = table_names(rcon), table_names(lcon)
-    print(f"\n{'table':<16}{'Pi':>8}{'local':>8}")
+    merged = base_tables(bcon)
+    print(f"\n{'table':<16}{'Pi':>8}{'local':>8}  last merged")
     for t in sorted(set(rt) | set(lt)):
-        n_r = (rcon.execute(f"SELECT COUNT(*) FROM {t}"
+        n_r = (rcon.execute(f'SELECT COUNT(*) FROM "{t}"'
                             ).fetchone()[0] if t in rt else "-")
-        n_l = (lcon.execute(f"SELECT COUNT(*) FROM {t}"
+        n_l = (lcon.execute(f'SELECT COUNT(*) FROM "{t}"'
                             ).fetchone()[0] if t in lt else "-")
-        print(f"{t:<16}{n_r:>8}{n_l:>8}"
+        when = merged[t][1].replace("T", " ")[:16] if t in merged else "-"
+        print(f"{t:<16}{n_r:>8}{n_l:>8}  {when:<16}"
               + ("   (local only)" if t not in rt else "")
               + ("   (Pi only)" if t not in lt else ""))
 
@@ -2210,12 +2631,23 @@ def parse_args(argv):
                    help=f"local db path (default: {LOCAL_DB})")
     p.add_argument("--no-backup", action="store_true",
                    help="skip the local backup (not recommended)")
+    p.add_argument("--no-base", action="store_true",
+                   help=f"neither use nor update the merge base (<db stem>"
+                        f"{BASE_SUFFIX}), so suggestions can't tell which "
+                        f"side changed a value")
     p.add_argument("--yes", action="store_true",
                    help="take every suggestion and write without asking. "
                         "A schema-version mismatch still stops the run.")
     p.add_argument("--dry-run", action="store_true",
                    help="show what would change without writing")
     return p.parse_args(argv)
+
+
+def source_label(args, pi_path: Path) -> str:
+    """Where the Pi copy came from, as recorded in the merge base."""
+    if args.from_file:
+        return str(pi_path)
+    return f"{args.remote}:{args.remote_db}"
 
 
 def run(args, live: Path, ask: Callable[[str], str]) -> int:
@@ -2237,6 +2669,8 @@ def run(args, live: Path, ask: Callable[[str], str]) -> int:
 
     with pi_copy(args) as pi_path:
         rcon = open_pi_copy(pi_path)
+        base = base_path(live)
+        bcon = None if args.no_base else open_base(base)
         staging = None
         try:
             if writing:
@@ -2250,7 +2684,7 @@ def run(args, live: Path, ask: Callable[[str], str]) -> int:
                 lcon = sqlite3.connect(ro_uri(live), uri=True)
             try:
                 if args.list_tables:
-                    list_tables(rcon, lcon)
+                    list_tables(rcon, lcon, bcon)
                     print()
                     print_schema_diff(compare_schemas(rcon, lcon))
                     return 0
@@ -2273,29 +2707,43 @@ def run(args, live: Path, ask: Callable[[str], str]) -> int:
                     print(f"Note: Pi columns left out, so not copied: "
                           f"{', '.join(remote_only)}")
 
-                rows_written = merge_table(rcon, lcon, args.table, cols,
-                                           local_only, args.mode, args.keys,
-                                           ask, args.dry_run)
+                result = merge_table(rcon, lcon, args.table, cols,
+                                     local_only, args.mode, args.keys,
+                                     ask, args.dry_run, bcon)
                 # Schema changes are counted separately from rows, so a
                 # schema-only merge is still written.
-                changes = rows_written + schema_applied
+                changes = result.written + schema_applied
             finally:
                 lcon.close()
 
             if not writing:
                 return 0
+            # The base records a table only once the desktop has taken in
+            # (or knowingly declined) everything the Pi had in it.
+            settled = [args.table] if result.settled else []
+            if args.keys and not args.no_base:
+                print(f"Note: only some keys were merged, so the merge base "
+                      f"for {args.table} is left as it was.")
+            if bcon is not None:
+                bcon.close()
+                bcon = None
             if changes == 0:
                 print(f"Nothing changed; {live.name} is left as it was.")
-                return 0
-            bak = commit_staging(live, staging, before,
-                                 backup=not args.no_backup,
-                                 assume_yes=args.yes, ask=ask)
-            if bak is not None:
-                print(f"    backed up the previous local db as {bak.name}")
-            print(f"Wrote {live}")
+            else:
+                bak = commit_staging(live, staging, before,
+                                     backup=not args.no_backup,
+                                     assume_yes=args.yes, ask=ask)
+                if bak is not None:
+                    print(f"    backed up the previous local db as "
+                          f"{bak.name}")
+                print(f"Wrote {live}")
+            if not args.no_base:
+                save_base(base, rcon, settled, source_label(args, pi_path))
             return 0
         finally:
             rcon.close()
+            if bcon is not None:
+                bcon.close()
             if staging is not None:
                 remove_staging(staging)
 

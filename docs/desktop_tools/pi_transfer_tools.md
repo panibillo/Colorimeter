@@ -1,7 +1,8 @@
 # Desktop tools: moving files and data between the desktop and the Pi
 
-Last reviewed: 2026-11-18 (fetch_samplerows_from_pi.py renamed merge_pi_db.py
-and given a staging copy; sync_from_pi.sh deleted 2026-11-11).
+Last reviewed: 2026-11-19 (merge_pi_db.py keeps a merge base;
+fetch_samplerows_from_pi.py renamed merge_pi_db.py 2026-11-18;
+sync_from_pi.sh deleted 2026-11-11).
 
 This document lists the scripts that copy files between this desktop and
 the Colorimeter Pi (`rpizero3`): program files going to the Pi, and
@@ -97,9 +98,11 @@ reported. Then it copies rows, in one of two ways per table:
   (`roi`, `exposure`, `layermodels`). Rows are matched by row number and
   row numbers are never changed, because other tables point at them. If
   only the Pi added rows, the suggestion is to take them; if only the
-  desktop did (a flat-field fit, say), to keep the desktop's. If both did,
-  you keep the desktop's table or replace it with the Pi's, which names the
-  rows it would drop.
+  desktop did (a flat-field fit, say), to keep the desktop's. If each side
+  changed different rows (which the merge base below shows), the suggestion
+  is to take the Pi's changes and keep the desktop's. If both added rows
+  under the same row numbers, you keep the desktop's table or replace it
+  with the Pi's, which names the rows it would drop.
 - **log**: for every other table (`exposure_log`, `data`). Rows are
   matched by content, and the Pi's rows the desktop lacks are appended
   after the desktop's. Desktop-only rows are kept; running it again finds
@@ -110,9 +113,21 @@ reported. Then it copies rows, in one of two ways per table:
 
 It refuses `sample_roi`, which exists only on the desktop.
 
+**Merge base.** After each merge, the Pi's version of every table that was
+fully merged is saved in `src/colorimeter.pi-base.sqlite`. The next merge
+compares both sides with it, so it can tell who changed a value since then:
+a value only the Pi changed is suggested from the Pi, one only the desktop
+changed is kept without asking (`--no-base` shows it again), and one both
+changed is marked "changed on both sides".
+Rows the desktop deleted are not brought back unless you choose to. Skipped
+tables, dry runs, runs answered "no" and runs limited to some sample numbers
+leave the base as it was. Delete it after `pushdb.sh` or after restoring the
+desktop database from a backup, since it then no longer matches what the
+desktop last took in.
+
 | Script | Status | What it does | Output, and where it goes |
 |---|---|---|---|
-| `desktop/merge_pi_db.py` | **Current** | `C1039 C1040` copies those `samples` rows. `--table roi` copies a table. `--from-file PATH` uses a pulled copy. With no sample numbers, merges every `samples` row. `--list-tables`, `--dry-run`, `--mode keyed\|mirror`, `--yes` (take every suggestion, don't ask), `--no-backup`, `--remote` (default `rpizero3`). | Database rows in `src/colorimeter.sqlite`; backup at `src/colorimeter.sqlite.bak-<YYYY-MM-DD-HHMM>`, never overwritten. |
+| `desktop/merge_pi_db.py` | **Current** | `C1039 C1040` copies those `samples` rows. `--table roi` copies a table. `--from-file PATH` uses a pulled copy. With no sample numbers, merges every `samples` row. `--list-tables` (also shows when each table was last merged), `--dry-run`, `--mode keyed\|mirror`, `--yes` (take every suggestion, don't ask), `--no-backup`, `--no-base` (ignore the merge base), `--remote` (default `rpizero3`). | Database rows in `src/colorimeter.sqlite`; backup at `src/colorimeter.sqlite.bak-<YYYY-MM-DD-HHMM>`, never overwritten; merge base `src/colorimeter.pi-base.sqlite`. |
 | `pulldb.sh [dest]` | **Current** | Copies the Pi's whole database to a dated file. It never overwrites a file; it adds the minute to the name if needed. Host fixed to `rpizero3`. (The header comment calls it `pullpidb.sh`.) | `~/R/pi/colorimeter_<date>.sqlite` by default, or the path given. |
 
 Examples:
@@ -184,7 +199,7 @@ What to run on the Pi after `push_pi_scripts.sh` is in
    `merge_pi_db.py --table roi` (or `layermodels`).
 4. Analyze on the desktop.
 5. Only if the desktop made rows the Pi needs: stop the program on the Pi,
-   then `./pushdb.sh`.
+   then `./pushdb.sh`, then delete `src/colorimeter.pi-base.sqlite`.
 
 ---
 

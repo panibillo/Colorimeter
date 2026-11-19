@@ -580,7 +580,7 @@ already pulled to the desktop instead of fetching one with scp:
 |---|---|
 | `keyed` | any table with a natural key, read from its schema (`samp_no COLLATE NOCASE` for `samples` and `treatments`).  Pi-only rows added, desktop-only rows kept; differing fields listed with a suggestion (the side with a value, else the desktop's) and asked about: apply suggestions, review each, skip, quit |
 | `settings` | `config` and tables like it: a natural key plus partial unique indexes (`WHERE active = 1`) marking one row per setting.  Pi rows added as history; each setting whose active/default value differs is asked about |
-| `versioned` | an `active` column and no natural key (`roi`, `exposure`, `layermodels`).  Matched by `rowid`, never renumbered, since other tables point at it.  Pi ahead: take its rows and flags.  Desktop ahead (a fit): keep.  Both added rows: keep the desktop's or replace with the Pi's, naming the rows dropped |
+| `versioned` | an `active` column and no natural key (`roi`, `exposure`, `layermodels`).  Matched by `rowid`, never renumbered, since other tables point at it.  Pi ahead: take its rows and flags.  Desktop ahead (a fit): keep.  Each side changed different rows (known from the merge base): take the Pi's changes and keep the desktop's.  Both added rows: keep the desktop's or replace with the Pi's, naming the rows dropped |
 | `log` | every other table (`exposure_log`, `data`).  Rows matched by content; the Pi's new rows appended after the desktop's; a second run appends nothing |
 | `mirror` | only with `--mode mirror`: replace the whole local table from the remote, preserving `rowid`, unasked |
 
@@ -591,6 +591,16 @@ a yes (`--yes` takes every suggestion and skips the questions).  The live databa
 `--no-backup`.  The run refuses to start while the Colorimeter program is
 running or a `-journal` file sits beside the database, and it won't write if
 the live file changed while it was working.
+
+After each merge the Pi's version of every fully merged table is saved in
+the merge base, `src/colorimeter.pi-base.sqlite`.  The next merge compares
+both sides with it, so a value only the Pi changed is suggested from the Pi,
+one only the desktop changed is kept without asking, and "changed on both
+sides" marks a real conflict.  Rows the desktop deleted aren't brought back unless chosen.
+Skipped tables, dry runs, runs answered "no" and runs limited to some keys
+leave it as it was.  `--list-tables` shows when each table was last merged;
+`--no-base` ignores it.  Delete it after `pushdb.sh` or after restoring the
+desktop database from a backup, since it then no longer matches.
 
 `config` carries partial unique indexes (`ux_config_one_active`,
 `ux_config_one_default`); the settings merge clears a flag across the whole
