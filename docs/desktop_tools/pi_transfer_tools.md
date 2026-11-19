@@ -89,11 +89,20 @@ reported. Then it copies rows, in one of two ways per table:
   the other is blank, otherwise the desktop's. You can apply the
   suggestions, review each difference (Pi or desktop, or Pi or desktop for
   all the rest), skip the table, or quit.
+- **settings**: for `config` and any table like it (a natural key plus
+  flags that mark one row per setting). The Pi's rows the desktop lacks are
+  added as history, then each setting whose active or default value
+  differs is listed and asked about, as for keyed tables.
+- **versioned**: for tables with an `active` column and no natural key
+  (`roi`, `exposure`, `layermodels`). Rows are matched by row number and
+  row numbers are never changed, because other tables point at them. If
+  only the Pi added rows, the suggestion is to take them; if only the
+  desktop did (a flat-field fit, say), to keep the desktop's. If both did,
+  you keep the desktop's table or replace it with the Pi's, which names the
+  rows it would drop.
 - **mirror**: replaces the whole local table with the Pi's, keeping row
-  numbers. It's the default for tables without a natural key: `roi`,
-  `exposure`, `layermodels`, `config` and the logs. It discards desktop-only
-  rows, so don't mirror `roi` or `layermodels` while the desktop holds a
-  flat-field fit the Pi lacks.
+  numbers. For now the default for other tables (`exposure_log`, `data`).
+  It discards desktop-only rows.
 
 It refuses `sample_roi`, which exists only on the desktop.
 

@@ -16,10 +16,10 @@ Usage:
 Reads the Pi's colorimeter.sqlite, either a file already pulled
 (`--from-file`) or a throwaway copy fetched with scp from the same remote
 path pulldb.sh/pushdb.sh use, and copies rows out of it into
-src/colorimeter.sqlite here.  Two modes, because the tables are two shapes:
+src/colorimeter.sqlite here.  How each table is merged is read from its
+schema; there is no list of tables to keep up to date.
 
-  **keyed** — match rows by their natural key and compare them field by
-    field.  The key is read from the schema: a UNIQUE constraint or index on
+  **keyed** — a table with a natural key: a UNIQUE constraint or index on
     plain columns that both databases have (`samp_no` for `samples` and
     `treatments`, `code` for `test_equip`), compared with its collation, so
     `samp_no` matches regardless of case.  Rowids are ignored: they differ
@@ -32,21 +32,35 @@ src/colorimeter.sqlite here.  Two modes, because the tables are two shapes:
     Choices: apply the suggestions, review each difference (Pi / desktop,
     or Pi / desktop for all the rest), skip the table, or quit.
 
-  **mirror** — replace the whole local table with the remote's, rowids and
-    all, in one transaction.  For now the mode for every table without a
-    natural key: the append-only, `active`-versioned tables (`roi`,
-    `exposure`, `layermodels`), `config`, and logs.  A row-by-row copy on
-    those leaves stale `active = 1` rows behind, so the local table would
-    end up with two rows in force and `roi.load_active()` would raise on the
-    duplicate.  Mirroring is also what keeps
-    `layermodels.roisamp/roi1/roi2/roibound` pointing at the same `roi.rowid`
-    values they meant on the instrument.  It discards desktop-only rows, so
-    don't mirror `roi` or `layermodels` while the desktop holds a fit the
-    Pi lacks.
+  **settings** — a keyed table whose flags mark one row per group, found
+    from partial UNIQUE indexes like `ON config (role, name) WHERE active =
+    1`.  `config` is one: rows named by (role, name, value); `active` and
+    `isdefault` each mark one value per setting.  The Pi's rows the desktop
+    lacks are added as history (flags off), then each setting whose flagged
+    value differs is listed, suggesting the desktop's unless only the Pi
+    has one.  Same choices as keyed.  A flag is cleared across the setting
+    before it is set on one row, so the one-per-setting index is never
+    broken.
 
-A table with a natural key is keyed, any other is mirrored; `--mode`
-overrides that.  Key values on the command line (C1015 ...) limit a keyed
-table with a one-column key to those rows.
+  **versioned** — an `active` column and no natural key (`roi`, `exposure`,
+    `layermodels`).  These tables only gain rows, and other tables point at
+    their rowids (`layermodels.roisamp/roi1/roi2/roibound` -> `roi.rowid`),
+    so rows are matched by rowid and rowids are never changed.  What is
+    offered depends on what happened:
+      - only the Pi added rows: take them with the Pi's `active` flags;
+      - only the desktop added rows (e.g. a flat-field fit): keep the
+        desktop's, and push it to the Pi when it should be used there;
+      - only `active` flags differ: keep the desktop's or take the Pi's;
+      - both added rows: keep the desktop's table or replace it with the
+        Pi's, which lists the desktop rowids it would drop.
+
+  **mirror** — any other table (logs such as `exposure_log`, `data`): the
+    whole local table is replaced with the Pi's, rowids and all, for now.
+    It discards desktop-only rows.
+
+`--mode keyed` or `--mode mirror` overrides the choice.  Key values on the
+command line (C1015 ...) limit a keyed table with a one-column key to those
+rows.
 
 Schema differences
 ------------------
@@ -93,14 +107,9 @@ The live file is never written while rows are being copied.  The steps:
 Answering no, an error, or Ctrl-C at any point deletes the staging copy and
 leaves the live db exactly as it was.
 
-Two cautions:
-
-  * `--table config --mode mirror` would overwrite desktop-local settings
-    with the instrument's.  It is allowed, and the backup is the safety net,
-    but it is not something to do casually.
-  * A table that exists only locally — `sample_roi`, written by
-    desktop/padanalysis/analysis_1.py — has no remote counterpart and this
-    tool will refuse it rather than empty it.
+A table that exists only locally — `sample_roi`, written by
+desktop/padanalysis/analysis_1.py — has no remote counterpart and this tool
+refuses it rather than empty it.
 
 What this does NOT fix: a capture archive was cropped against whatever
 `bound` was in force when it was taken, and that rect is recorded in the
@@ -963,25 +972,43 @@ def do_mirror(rcon, lcon, table, cols, dry_run) -> None:
     Raises:
         sqlite3.Error: The write failed; the transaction is rolled back.
     """
-    rows = rcon.execute(
-        f"SELECT rowid, {', '.join(cols)} FROM {table}").fetchall()
-    before = lcon.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-    print(f"  {table}: local has {before} row(s), remote has {len(rows)}")
+    n_pi = rcon.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+    before = lcon.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+    print(f"  {table}: local has {before} row(s), remote has {n_pi}")
     if dry_run:
         print(f"  would replace all {before} local row(s) with the remote's "
-              f"{len(rows)} (dry run)")
+              f"{n_pi} (dry run)")
         return
     try:
         lcon.execute("BEGIN")
-        lcon.execute(f"DELETE FROM {table}")
-        lcon.executemany(
-            f"INSERT INTO {table} (rowid, {', '.join(cols)}) VALUES "
-            f"({', '.join('?' for _ in range(len(cols) + 1))})", rows)
+        replace_table(rcon, lcon, table, cols)
         lcon.commit()
     except sqlite3.Error:
         lcon.rollback()
         raise
-    print(f"  replaced {before} local row(s) with {len(rows)} from the Pi")
+    print(f"  replaced {before} local row(s) with {n_pi} from the Pi")
+
+
+def replace_table(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
+                  table: str, cols: list[str]) -> int:
+    """
+    Empty the local table and fill it with the Pi's rows, rowids kept.
+
+    Opens no transaction of its own, so it can run inside a step's
+    savepoint.  Delete-then-insert rather than row by row: a partial unique
+    index (one `active` row per name) can't be violated by an empty table.
+
+    Returns:
+        Rows written.
+    """
+    names = ["rowid"] + [f'"{c}"' for c in cols]
+    rows = rcon.execute(
+        f'SELECT {", ".join(names)} FROM "{table}"').fetchall()
+    lcon.execute(f'DELETE FROM "{table}"')
+    lcon.executemany(
+        f'INSERT INTO "{table}" ({", ".join(names)}) VALUES '
+        f'({", ".join("?" for _ in names)})', rows)
+    return len(rows)
 
 
 # ── What kind of table: found from the schema ──────────────────────────────
@@ -1045,35 +1072,98 @@ def shared_natural_key(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
     return None
 
 
-def has_active_unique_index(con: sqlite3.Connection, table: str) -> bool:
-    """True if a partial UNIQUE index covers only the `active` rows."""
-    for _, name, unique, _, partial in con.execute(
+@dataclass(frozen=True)
+class FlagRule:
+    """
+    A flag that marks one row per group, from a partial UNIQUE index.
+
+    `CREATE UNIQUE INDEX ux_config_one_active ON config (role, name)
+    WHERE active = 1` gives FlagRule('active', ('role', 'name')): within
+    each (role, name), at most one row has active = 1.
+    """
+    flag: str
+    group: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SettingsSpec:
+    """
+    How a settings table is laid out.
+
+    Attributes:
+        identity: The natural key naming one row: the group columns plus
+            the value, e.g. (role, name, value) for config.
+        rules: Its flags, each with the group it is unique within.
+    """
+    identity: NaturalKey
+    rules: tuple[FlagRule, ...]
+
+    @property
+    def flags(self) -> list[str]:
+        return [r.flag for r in self.rules]
+
+
+#: A partial index's WHERE clause that marks a flag column: `WHERE active = 1`.
+_FLAG_WHERE = re.compile(r"\bWHERE\s+[\"`\[]?(\w+)[\"`\]]?\s*=\s*1\s*$",
+                         re.I | re.S)
+
+
+def settings_spec(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
+                  table: str) -> SettingsSpec | None:
+    """
+    The table's settings layout, or None if it isn't a settings table.
+
+    A settings table has (1) one or more partial UNIQUE indexes of the form
+    `ON t (group columns) WHERE flag = 1`, and (2) a natural key both
+    databases share that contains every group column and no flag, which
+    names each row.  config is one: rows (role, name, value), flags
+    `active` and `isdefault`, one of each per (role, name).
+    """
+    rules = []
+    for _, name, unique, _, partial in lcon.execute(
             f'PRAGMA index_list("{table}")'):
-        if unique and partial:
-            sql = con.execute("SELECT sql FROM sqlite_master WHERE name = ?",
-                              (name,)).fetchone()[0] or ""
-            if re.search(r"\bWHERE\b.*\bactive\b", sql, re.I | re.S):
-                return True
-    return False
+        if not (unique and partial):
+            continue
+        sql = lcon.execute("SELECT sql FROM sqlite_master WHERE name = ?",
+                           (name,)).fetchone()[0] or ""
+        m = _FLAG_WHERE.search(sql)
+        cols = tuple(r[2] for r in lcon.execute(
+            f'PRAGMA index_xinfo("{name}")') if r[5])
+        if m and None not in cols:
+            rules.append(FlagRule(m.group(1), cols))
+    if not rules:
+        return None
+    flags = {r.flag.lower() for r in rules}
+    groups = {c for r in rules for c in r.group}
+    pi_keys = {k.columns for k in natural_keys(rcon, table)}
+    for key in natural_keys(lcon, table):
+        if (key.columns in pi_keys and groups <= set(key.columns)
+                and not flags & {c.lower() for c in key.columns}):
+            return SettingsSpec(key, tuple(rules))
+    return None
 
 
 def table_kind(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
-               table: str) -> tuple[str, NaturalKey | None]:
+               table: str) -> tuple[str, NaturalKey | SettingsSpec | None]:
     """
     Decide how a table's rows are merged, from its schema.
 
     Returns:
-        (kind, key).  Kinds:
-          'settings'  — rows versioned by `active`, one active row per name
-                        (config).  Mirrored for now.
+        (kind, layout).  Kinds:
+          'settings'  — rows named by a natural key, with flags that mark
+                        one row per group (config: the active and default
+                        value of each setting).  layout: SettingsSpec.
           'keyed'     — rows named by a natural key (samples, treatments).
-          'versioned' — `active` column, no natural key (roi, exposure,
-                        layermodels).  Mirrored.
-          'other'     — none of those (exposure_log, data).  Mirrored.
-        key is set only for 'keyed'.
+                        layout: NaturalKey.
+          'versioned' — an `active` column and no natural key (roi,
+                        exposure, layermodels); rows matched by rowid, which
+                        other tables point at.  layout: None.
+          'other'     — none of those (exposure_log, data).  Mirrored for
+                        now.  layout: None.
     """
-    if has_active_unique_index(lcon, table):
-        return "settings", None
+    spec = settings_spec(rcon, lcon, table)
+    if spec is not None:
+        return "settings", spec
     key = shared_natural_key(rcon, lcon, table)
     if key is not None:
         return "keyed", key
@@ -1178,7 +1268,8 @@ class KeyedPlan:
     missing: list[str] = field(default_factory=list)
 
     def label(self, row: dict) -> str:
-        return ", ".join(str(row[c]) for c in self.key.columns)
+        """The row's key as shown: 'C1045', or 'capture / bus_margin / 1.3'."""
+        return " / ".join(str(row[c]) for c in self.key.columns)
 
 
 def plan_keyed(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
@@ -1259,7 +1350,13 @@ def print_keyed_plan(plan: KeyedPlan) -> None:
           f"{len(plan.inserts)} to add, {plan.same} the same, "
           f"{rows_differing} differing")
     if plan.inserts:
-        print("  add: " + ", ".join(plan.label(r) for r in plan.inserts))
+        labels = [plan.label(r) for r in plan.inserts]
+        if len(plan.key.columns) == 1:
+            print("  add: " + ", ".join(labels))
+        else:                               # values may hold commas
+            print("  add:")
+            for lab in labels:
+                print(f"    {lab}")
         if plan.local_only_cols:
             print(f"  note: the added rows have no "
                   f"{', '.join(plan.local_only_cols)} (desktop-only); "
@@ -1276,25 +1373,26 @@ def print_keyed_plan(plan: KeyedPlan) -> None:
             print(f"    ... and {len(plan.diffs) - LIST_LIMIT} more "
                   f"(choose 'r' to see them all)")
     if plan.local_only:
+        sep = ", " if len(plan.key.columns) == 1 else "; "
         print(f"  {len(plan.local_only)} row(s) only on the desktop, kept: "
-              + ", ".join(plan.local_only[:20])
+              + sep.join(plan.local_only[:20])
               + (" ..." if len(plan.local_only) > 20 else ""))
     for w in plan.missing:
         print(f"  {w}: not on the Pi")
 
 
-def review_diffs(plan: KeyedPlan, ask: Callable[[str], str]) -> None:
+def review_diffs(diffs: list[FieldDiff], ask: Callable[[str], str]) -> None:
     """
-    Ask about each differing field; sets each FieldDiff.choice.
+    Ask about each difference; sets each one's `choice`.
 
-    'P' / 'L' settle every remaining field of this table at once.
+    'P' / 'L' settle every remaining difference of this table at once.
 
     Raises:
         SkipStep: The user chose to skip the table.
         MergeAborted: The user quit.
     """
     rest = None
-    for d in plan.diffs:
+    for d in diffs:
         if rest:
             d.choice = rest
             continue
@@ -1315,7 +1413,8 @@ def review_diffs(plan: KeyedPlan, ask: Callable[[str], str]) -> None:
             d.choice = answer
 
 
-def apply_keyed(plan: KeyedPlan, lcon: sqlite3.Connection) -> int:
+def apply_keyed(plan: KeyedPlan, lcon: sqlite3.Connection,
+                extra: dict[str, object] | None = None) -> tuple[int, int]:
     """
     Insert the new rows and write the fields chosen from the Pi.
 
@@ -1323,18 +1422,26 @@ def apply_keyed(plan: KeyedPlan, lcon: sqlite3.Connection) -> int:
     (say it collides on another UNIQUE key) is reported and left out
     without losing the others.
 
+    Args:
+        plan: From plan_keyed.
+        lcon: The staging copy.
+        extra: {column: value} set on every inserted row, for columns not in
+            plan.cols (a settings table's flags start at 0).
+
     Returns:
         (rows added, rows updated).
     """
     added = updated = 0
-    quoted = ", ".join(f'"{c}"' for c in plan.cols)
+    extra = extra or {}
+    names = plan.cols + list(extra)
+    quoted = ", ".join(f'"{c}"' for c in names)
     for row in plan.inserts:
         try:
             lcon.execute("SAVEPOINT keyed_row")
             lcon.execute(
                 f'INSERT INTO "{plan.table}" ({quoted}) VALUES '
-                f'({", ".join("?" for _ in plan.cols)})',
-                tuple(row[c] for c in plan.cols))
+                f'({", ".join("?" for _ in names)})',
+                tuple(row[c] for c in plan.cols) + tuple(extra.values()))
             lcon.execute("RELEASE keyed_row")
             added += 1
         except sqlite3.Error as e:
@@ -1395,7 +1502,7 @@ def run_keyed_step(plan: KeyedPlan, lcon: sqlite3.Connection,
         if how == "s":
             raise SkipStep
         if how == "r":
-            review_diffs(plan, ask)
+            review_diffs(plan.diffs, ask)
     except SkipStep:
         print(f"  {plan.table} skipped")
         return 0
@@ -1413,6 +1520,484 @@ def run_keyed_step(plan: KeyedPlan, lcon: sqlite3.Connection,
           f"({taken} field(s) taken from the Pi, "
           f"{len(plan.diffs) - taken} kept from the desktop)")
     return added + updated
+
+
+# ── Settings tables (config): rows plus one active value per setting ───────
+
+@dataclass
+class FlagDiff(FieldDiff):
+    """
+    A setting whose flagged row differs: e.g. the active value of
+    capture.bus_margin is 1.1 on the desktop and 1.3 on the Pi.
+
+    `local` and `pi` hold the flagged row's value as shown ('(none)' if no
+    row carries the flag); `where` holds the group's values.
+
+    Attributes:
+        pi_identity: The identity-key values of the Pi's flagged row, or
+            None if no row carries the flag on the Pi.
+        rule: The flag and the group it is unique within.
+    """
+    pi_identity: tuple | None = None
+    rule: FlagRule | None = None
+
+
+def plan_flags(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
+               table: str, spec: SettingsSpec) -> list[FlagDiff]:
+    """
+    Compare, setting by setting, which row each flag marks.
+
+    Groups are matched with the identity key's collations (config's role
+    and name ignore case).
+
+    Returns:
+        One FlagDiff per (setting, flag) that differs and that the Pi
+        flags, sorted by setting.  Suggestion: the Pi's if the desktop
+        flags no row, otherwise the desktop's.  A setting flagged only on
+        the desktop is not a difference: there is nothing to take from the
+        Pi, and offering "Pi" would only clear the desktop's flag.
+    """
+    key = spec.identity
+    coll = dict(zip(key.columns, key.collations))
+    value_cols = list(key.columns)
+    diffs = []
+    for rule in spec.rules:
+        shown_cols = [c for c in value_cols if c not in rule.group]
+        selected = ", ".join(f'"{c}"' for c in rule.group + key.columns)
+        sel = f'SELECT {selected} FROM "{table}" WHERE "{rule.flag}" = 1'
+
+        def flagged(con):
+            out = {}
+            for r in con.execute(sel):
+                g, ident = r[:len(rule.group)], r[len(rule.group):]
+                out[tuple(fold(v, coll[c]) for c, v in zip(rule.group, g))] = (
+                    g, ident)
+            return out
+
+        pi, local = flagged(rcon), flagged(lcon)
+        for gkey in sorted(set(pi) | set(local), key=str):
+            p, l = pi.get(gkey), local.get(gkey)
+            p_val = p and tuple(fold(v, coll[c]) for c, v
+                                in zip(value_cols, p[1]))
+            l_val = l and tuple(fold(v, coll[c]) for c, v
+                                in zip(value_cols, l[1]))
+            if p_val == l_val or p is None:
+                continue
+            group_vals = (p or l)[0]
+
+            def shown(side):
+                if side is None:
+                    return "(none)"
+                ident = dict(zip(value_cols, side[1]))
+                return ", ".join(str(ident[c]) for c in shown_cols)
+
+            diffs.append(FlagDiff(
+                ".".join(str(v) for v in group_vals), tuple(group_vals),
+                f"[{rule.flag}]", shown(l), shown(p),
+                "p" if l is None else "l",
+                pi_identity=p[1], rule=rule))
+    diffs.sort(key=lambda d: (d.label.lower(), d.column))
+    return diffs
+
+
+def print_flag_diffs(diffs: list[FlagDiff]) -> None:
+    """List the settings whose flagged row differs."""
+    if not diffs:
+        return
+    print(f"  {len(diffs)} setting flag(s) differ.  '->' marks the "
+          f"suggestion:")
+    for d in diffs[:LIST_LIMIT]:
+        mark_l, mark_p = ("->", "  ") if d.suggest == "l" else ("  ", "->")
+        print(f"    {d.label} {d.column}\n"
+              f"      {mark_l} desktop: {show(d.local)}\n"
+              f"      {mark_p} Pi:      {show(d.pi)}")
+    if len(diffs) > LIST_LIMIT:
+        print(f"    ... and {len(diffs) - LIST_LIMIT} more (choose 'r' to "
+              f"see them all)")
+
+
+def apply_flags(table: str, spec: SettingsSpec, diffs: list[FlagDiff],
+                lcon: sqlite3.Connection) -> int:
+    """
+    Move each flag chosen from the Pi onto the Pi's row.
+
+    Clears the flag across the whole group first, then sets it on the one
+    row, so the one-per-group index is never broken, even for a moment.
+    Rows the Pi flagged were inserted before this runs.
+
+    Returns:
+        Settings changed.
+    """
+    done = 0
+    ident_where = " AND ".join(f'"{c}" = ?' for c in spec.identity.columns)
+    for d in diffs:
+        if d.choice != "p":
+            continue
+        rule = d.rule
+        group_where = " AND ".join(f'"{c}" = ?' for c in rule.group)
+        lcon.execute(f'UPDATE "{table}" SET "{rule.flag}" = 0 '
+                     f'WHERE {group_where}', d.where)
+        if d.pi_identity is not None:
+            cur = lcon.execute(f'UPDATE "{table}" SET "{rule.flag}" = 1 '
+                               f'WHERE {ident_where}', d.pi_identity)
+            if cur.rowcount != 1:
+                raise sqlite3.IntegrityError(
+                    f"{d.label}: the Pi's row for {rule.flag} isn't on the "
+                    f"desktop (was it left out?)")
+        done += 1
+    return done
+
+
+def run_settings_step(plan: KeyedPlan, flag_diffs: list[FlagDiff],
+                      spec: SettingsSpec, lcon: sqlite3.Connection,
+                      ask: Callable[[str], str], dry_run: bool) -> int:
+    """
+    Merge a settings table: add the Pi's rows, then settle each flag.
+
+    The Pi's rows the desktop lacks (other values, kept as history) are
+    added with every flag 0; fields that differ on rows both have are asked
+    about as in a keyed table; then, setting by setting, which row each
+    flag marks.  All-or-nothing: if anything fails, the table is left as
+    it was.
+
+    Returns:
+        Rows written (0 if skipped, refused or a dry run).
+
+    Raises:
+        MergeAborted: The user quit.
+    """
+    print_keyed_plan(plan)
+    print_flag_diffs(flag_diffs)
+    diffs = plan.diffs + flag_diffs
+    if not (plan.inserts or diffs):
+        print("  nothing to do")
+        return 0
+    if dry_run:
+        print("  (dry run: nothing changed)")
+        return 0
+    options = [("a", "apply the suggestions" if diffs else "add the rows")]
+    if diffs:
+        options.append(("r", "review each difference"))
+    options += [("s", "skip this table"), (QUIT, "quit, write nothing")]
+    how = choose(ask, f"  {plan.table}:", options, "a")
+    try:
+        if how == "s":
+            raise SkipStep
+        if how == "r":
+            review_diffs(diffs, ask)
+    except SkipStep:
+        print(f"  {plan.table} skipped")
+        return 0
+
+    lcon.execute("SAVEPOINT settings_step")
+    try:
+        added, updated = apply_keyed(plan, lcon,
+                                     extra={f: 0 for f in spec.flags})
+        moved = apply_flags(plan.table, spec, flag_diffs, lcon)
+        lcon.execute("RELEASE settings_step")
+    except sqlite3.Error as e:
+        lcon.execute("ROLLBACK TO settings_step")
+        lcon.execute("RELEASE settings_step")
+        print(f"  couldn't merge {plan.table} ({e}); it is left as it was")
+        return 0
+    except BaseException:
+        if lcon.in_transaction:
+            lcon.execute("ROLLBACK")
+        raise
+    taken = sum(d.choice == "p" for d in flag_diffs)
+    print(f"  {plan.table}: {added} row(s) added, {updated} updated, "
+          f"{moved} setting flag(s) taken from the Pi, "
+          f"{len(flag_diffs) - taken} kept from the desktop")
+    return added + updated + moved
+
+
+# ── Versioned tables (roi, exposure, layermodels): matched by rowid ────────
+
+@dataclass
+class VersionedPlan:
+    """
+    How a versioned table differs, row number by row number.
+
+    These tables only ever gain rows (a new version retires the old one by
+    clearing its `active`), and other tables point at their rowids
+    (layermodels.roisamp -> roi.rowid), so rows are matched by rowid and
+    rowids are never changed.
+
+    Attributes:
+        table: The table.
+        cols: Columns both databases have.
+        flag: The `active` column's name, or None.
+        pi_only: Pi rows whose rowid the desktop lacks, rowid first.
+        local_only: Rowids only the desktop has.
+        collisions: Rowids both have with different contents: both sides
+            added a row under the same number.
+        flag_diffs: (rowid, desktop's active, Pi's active) for rows that
+            are otherwise the same.
+        same: Rows equal in every shared column.
+    """
+    table: str
+    cols: list[str]
+    flag: str | None
+    pi_only: list[tuple] = field(default_factory=list)
+    local_only: list[int] = field(default_factory=list)
+    collisions: list[int] = field(default_factory=list)
+    flag_diffs: list[tuple[int, object, object]] = field(default_factory=list)
+    same: int = 0
+
+    @property
+    def situation(self) -> str:
+        """
+        'same', 'pi_ahead' (only the Pi added rows), 'desktop_ahead' (only
+        the desktop did), 'flags_only' (no new rows, some `active` flags
+        differ) or 'diverged' (both added rows).
+        """
+        if self.collisions or (self.pi_only and self.local_only):
+            return "diverged"
+        if self.pi_only:
+            return "pi_ahead"
+        if self.local_only:
+            return "desktop_ahead"
+        if self.flag_diffs:
+            return "flags_only"
+        return "same"
+
+
+def plan_versioned(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
+                   table: str, cols: list[str]) -> VersionedPlan:
+    """Compare a versioned table rowid by rowid.  Changes nothing."""
+    flag = next((c for c in cols if c.lower() == "active"), None)
+    plan = VersionedPlan(table, cols, flag)
+    names = ["rowid"] + [f'"{c}"' for c in cols]
+    sel = f'SELECT {", ".join(names)} FROM "{table}" ORDER BY rowid'
+    pi = {r[0]: r for r in rcon.execute(sel)}
+    local = {r[0]: r for r in lcon.execute(sel)}
+    fi = cols.index(flag) + 1 if flag else None
+    for rowid, prow in pi.items():
+        lrow = local.get(rowid)
+        if lrow is None:
+            plan.pi_only.append(prow)
+        elif lrow == prow:
+            plan.same += 1
+        elif fi and lrow[:fi] + lrow[fi + 1:] == prow[:fi] + prow[fi + 1:]:
+            plan.flag_diffs.append((rowid, lrow[fi], prow[fi]))
+        else:
+            plan.collisions.append(rowid)
+    plan.local_only = [r for r in local if r not in pi]
+    return plan
+
+
+def rowid_ranges(rowids: list[int]) -> str:
+    """'41-80, 85' style text for a list of rowids."""
+    out, ids = [], sorted(rowids)
+    i = 0
+    while i < len(ids):
+        j = i
+        while j + 1 < len(ids) and ids[j + 1] == ids[j] + 1:
+            j += 1
+        out.append(str(ids[i]) if i == j else f"{ids[i]}-{ids[j]}")
+        i = j + 1
+    return ", ".join(out)
+
+
+def print_versioned_plan(plan: VersionedPlan) -> None:
+    """Show how the table differs and what that suggests."""
+    print(f">>> {plan.table} (versioned; rows matched by rowid): "
+          f"{plan.same} the same")
+    if plan.pi_only:
+        print(f"  {len(plan.pi_only)} row(s) only on the Pi: rowids "
+              f"{rowid_ranges([r[0] for r in plan.pi_only])}")
+    if plan.local_only:
+        print(f"  {len(plan.local_only)} row(s) only on the desktop: rowids "
+              f"{rowid_ranges(plan.local_only)}")
+    if plan.collisions:
+        print(f"  {len(plan.collisions)} rowid(s) hold different rows on the "
+              f"two sides: {rowid_ranges(plan.collisions)}")
+    if plan.flag_diffs:
+        on_pi = [r for r, l, p in plan.flag_diffs if p]
+        off_pi = [r for r, l, p in plan.flag_diffs if not p]
+        print(f"  {len(plan.flag_diffs)} row(s) differ only in "
+              f"{plan.flag}: in force on the Pi but not the desktop: "
+              f"{rowid_ranges(on_pi) or 'none'}; in force on the desktop "
+              f"but not the Pi: {rowid_ranges(off_pi) or 'none'}")
+    note = {
+        "same": "  nothing to do",
+        "pi_ahead": "  The Pi added rows since the desktop's copy; "
+                    "suggestion: take them, with the Pi's active flags.",
+        "desktop_ahead": "  The desktop added rows the Pi lacks; "
+                         "suggestion: keep the desktop's.  Push them to the "
+                         "Pi (pushdb.sh) when they should be used there.",
+        "flags_only": f"  Only {plan.flag} flags differ, and which side "
+                      f"changed them can't be told; suggestion: keep the "
+                      f"desktop's.",
+        "diverged": "  Both sides added rows.  Rowids can't be renumbered "
+                    "(other tables point at them), so one side's version "
+                    "of the table must win; suggestion: keep the "
+                    "desktop's.",
+    }[plan.situation]
+    print(note)
+
+
+def take_pi_rows(plan: VersionedPlan, lcon: sqlite3.Connection) -> int:
+    """
+    Add the Pi's new rows with their rowids and copy its `active` flags.
+
+    Flags are cleared before rows are added and set after, so a unique
+    index over active rows is never broken partway.
+
+    Returns:
+        Rows written.
+    """
+    done = 0
+    for rowid, _, pi_flag in plan.flag_diffs:
+        if not pi_flag:
+            lcon.execute(f'UPDATE "{plan.table}" SET "{plan.flag}" = ? '
+                         f'WHERE rowid = ?', (pi_flag, rowid))
+            done += 1
+    names = ["rowid"] + [f'"{c}"' for c in plan.cols]
+    lcon.executemany(
+        f'INSERT INTO "{plan.table}" ({", ".join(names)}) VALUES '
+        f'({", ".join("?" for _ in names)})', plan.pi_only)
+    done += len(plan.pi_only)
+    for rowid, _, pi_flag in plan.flag_diffs:
+        if pi_flag:
+            lcon.execute(f'UPDATE "{plan.table}" SET "{plan.flag}" = ? '
+                         f'WHERE rowid = ?', (pi_flag, rowid))
+            done += 1
+    return done
+
+
+def run_versioned_step(plan: VersionedPlan, rcon: sqlite3.Connection,
+                       lcon: sqlite3.Connection, ask: Callable[[str], str],
+                       dry_run: bool) -> int:
+    """
+    Show how a versioned table differs and do what the user picks.
+
+    Choices depend on the situation (see VersionedPlan.situation):
+      pi_ahead       take the Pi's new rows and flags / skip
+      desktop_ahead  keep the desktop's / replace with the Pi's table
+      flags_only     keep the desktop's flags / take the Pi's
+      diverged       keep the desktop's / replace with the Pi's table
+    and always quit.  Replacing lists the desktop rows it would drop.
+    All-or-nothing per table.
+
+    Returns:
+        Rows written (0 if kept, skipped, refused or a dry run).
+
+    Raises:
+        MergeAborted: The user quit.
+    """
+    print_versioned_plan(plan)
+    situation = plan.situation
+    if situation == "same":
+        return 0
+    if dry_run:
+        print("  (dry run: nothing changed)")
+        return 0
+    dropped = plan.local_only + plan.collisions
+    replace_label = (f"replace with the Pi's table (drops desktop rowids "
+                     f"{rowid_ranges(dropped)})" if dropped
+                     else "replace with the Pi's table")
+    options, default = {
+        "pi_ahead": ([("a", "take the Pi's new rows and flags"),
+                      ("s", "skip this table")], "a"),
+        "desktop_ahead": ([("k", "keep the desktop's"),
+                           ("m", replace_label)], "k"),
+        "flags_only": ([("k", "keep the desktop's flags"),
+                        ("p", "take the Pi's flags")], "k"),
+        "diverged": ([("k", "keep the desktop's"),
+                      ("m", replace_label)], "k"),
+    }[situation]
+    how = choose(ask, f"  {plan.table}:",
+                 options + [(QUIT, "quit, write nothing")], default)
+    if how in ("s", "k"):
+        print(f"  {plan.table}: desktop's kept"
+              if how == "k" else f"  {plan.table} skipped")
+        return 0
+
+    lcon.execute("SAVEPOINT versioned_step")
+    try:
+        if how == "m":
+            done = replace_table(rcon, lcon, plan.table, plan.cols)
+        else:
+            done = take_pi_rows(plan, lcon)
+        lcon.execute("RELEASE versioned_step")
+    except sqlite3.Error as e:
+        lcon.execute("ROLLBACK TO versioned_step")
+        lcon.execute("RELEASE versioned_step")
+        print(f"  couldn't change {plan.table} ({e}); it is left as it was")
+        return 0
+    except BaseException:
+        if lcon.in_transaction:
+            lcon.execute("ROLLBACK")
+        raise
+    print(f"  {plan.table}: "
+          + ("replaced with the Pi's table" if how == "m"
+             else f"{len(plan.pi_only)} row(s) added, "
+                  f"{len(plan.flag_diffs)} flag(s) taken from the Pi"))
+    return done
+
+
+def merge_table(rcon: sqlite3.Connection, lcon: sqlite3.Connection,
+                table: str, cols: list[str], local_only: list[str],
+                mode: str | None, keys: list[str],
+                ask: Callable[[str], str], dry_run: bool) -> int:
+    """
+    Merge one table, the way its schema calls for unless `mode` overrides.
+
+    Args:
+        rcon: The Pi copy.
+        lcon: The staging copy (or the live db, read-only, for a dry run).
+        table: The table.
+        cols: Columns both databases have.
+        local_only: Columns only the desktop has.
+        mode: 'keyed' or 'mirror' to override; None to follow the schema.
+        keys: Key values to limit a keyed table to; [] for all rows.
+        ask: Shows a prompt and returns the answer.
+        dry_run: Show, change nothing.
+
+    Returns:
+        Rows written.
+
+    Raises:
+        MergeAborted: The user quit, or the request doesn't fit the table.
+    """
+    kind, layout = table_kind(rcon, lcon, table)
+    if mode == "keyed":
+        kind = "keyed"
+        if not isinstance(layout, NaturalKey):
+            layout = shared_natural_key(rcon, lcon, table)
+        if layout is None:
+            raise MergeAborted(
+                f"`{table}` has no natural key (a UNIQUE constraint both "
+                f"databases share); use --mode mirror")
+    elif mode == "mirror":
+        kind = "other"
+    if keys and kind != "keyed":
+        print(f"Note: key values are only used for keyed tables; "
+              f"`{table}` is merged whole")
+        keys = []
+    if keys and len(layout.columns) > 1:
+        raise MergeAborted(
+            f"`{table}` is matched on {layout.label()}; key values on the "
+            f"command line work only for a one-column key")
+
+    if kind == "keyed":
+        plan = plan_keyed(rcon, lcon, table, layout, cols, local_only, keys)
+        return run_keyed_step(plan, lcon, ask, dry_run)
+    if kind == "settings":
+        plain = [c for c in cols if c not in layout.flags]
+        plan = plan_keyed(rcon, lcon, table, layout.identity, plain,
+                          local_only, [])
+        flag_diffs = plan_flags(rcon, lcon, table, layout)
+        return run_settings_step(plan, flag_diffs, layout, lcon, ask,
+                                 dry_run)
+    if kind == "versioned":
+        plan = plan_versioned(rcon, lcon, table, cols)
+        return run_versioned_step(plan, rcon, lcon, ask, dry_run)
+    print(f">>> {table}: mirror" + (" (dry run)" if dry_run else ""))
+    before = lcon.total_changes
+    do_mirror(rcon, lcon, table, cols, dry_run)
+    return lcon.total_changes - before
 
 
 def list_tables(rcon: sqlite3.Connection, lcon: sqlite3.Connection) -> None:
@@ -1521,36 +2106,9 @@ def run(args, live: Path, ask: Callable[[str], str]) -> int:
                     print(f"Note: Pi columns left out, so not copied: "
                           f"{', '.join(remote_only)}")
 
-                kind, key = table_kind(rcon, lcon, args.table)
-                mode = args.mode or ("keyed" if kind == "keyed"
-                                     else "mirror")
-                if mode == "keyed" and key is None:
-                    key = shared_natural_key(rcon, lcon, args.table)
-                if mode == "keyed" and key is None:
-                    raise MergeAborted(
-                        f"`{args.table}` has no natural key (a UNIQUE "
-                        f"constraint both databases share); use --mode "
-                        f"mirror")
-                if args.keys and mode == "keyed" and len(key.columns) > 1:
-                    raise MergeAborted(
-                        f"`{args.table}` is matched on {key.label()}; key "
-                        f"values on the command line work only for a "
-                        f"one-column key")
-                if args.keys and mode == "mirror":
-                    print(f"Note: key values are not used when mirroring "
-                          f"`{args.table}`")
-
-                rows_written = 0
-                if mode == "mirror":
-                    print(f">>> {args.table}: mirror"
-                          + (" (dry run)" if args.dry_run else ""))
-                    do_mirror(rcon, lcon, args.table, cols, args.dry_run)
-                    rows_written = lcon.total_changes
-                else:
-                    plan = plan_keyed(rcon, lcon, args.table, key, cols,
-                                      local_only, args.keys)
-                    rows_written = run_keyed_step(plan, lcon, ask,
-                                                  args.dry_run)
+                rows_written = merge_table(rcon, lcon, args.table, cols,
+                                           local_only, args.mode, args.keys,
+                                           ask, args.dry_run)
                 # Schema changes are counted separately from rows, so a
                 # schema-only merge is still written.
                 changes = rows_written + schema_applied

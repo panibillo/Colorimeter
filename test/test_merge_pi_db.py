@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 Unit tests for desktop/merge_pi_db.py: the safety layer (step 1), the
-schema comparison (step 2) and keyed tables (step 3).
+schema comparison (step 2), keyed tables (step 3), and settings and versioned
+tables (step 4).
 
 What these tests hold the script to: the live database is written only by a
 single os.replace of a checked staging copy, after a yes, with a backup that
@@ -18,6 +19,12 @@ declares (with its collation, never the rowid), that a field recorded on the
 desktop is never overwritten unless chosen, and that each choice (apply the
 suggestions, review, Pi / desktop for all the rest, skip, quit) does what it
 says.
+
+The settings tests use a small `config`-shaped table: rows named by (role,
+name, value), with `active` and `isdefault` each marking one row per setting.
+The versioned tests use a small `roi`-shaped table matched by rowid, in each
+of its situations: the Pi ahead, the desktop ahead, only flags differing,
+and both sides having added rows.
 
 The databases are tiny `samples` tables made in a temporary folder.  The
 check for a running Colorimeter program is replaced by a stub, so a program
@@ -638,6 +645,266 @@ class TableKindTest(unittest.TestCase):
         con.execute(_SCHEMA)
         [key] = merge.natural_keys(con, "samples")
         self.assertEqual(key.collations, ("NOCASE",))
+
+
+class MergeRun:
+    """Mixin: a temp folder, a stubbed program check, and main() runs."""
+
+    def make_folder(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        self.live = self.dir / "colorimeter.sqlite"
+        self.pi = self.dir / "pi_copy"
+        patcher = mock.patch.object(merge, "running_app_processes",
+                                    return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_main(self, *extra, ask):
+        argv = ["--from-file", str(self.pi), "--local-db", str(self.live),
+                *extra]
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            status = merge.main(argv, ask=ask)
+        self.stdout, self.stderr = out.getvalue(), err.getvalue()
+        return status
+
+    def query(self, sql):
+        con = sqlite3.connect(self.live)
+        try:
+            return con.execute(sql).fetchall()
+        finally:
+            con.close()
+
+
+#: A config-shaped settings table, as in src/db_DDL.sql.
+_CONFIG = """
+CREATE TABLE config (
+    rowid     INTEGER PRIMARY KEY NOT NULL,
+    active    INTEGER NOT NULL DEFAULT 1,
+    isdefault INTEGER NOT NULL DEFAULT 0,
+    role      TEXT NOT NULL COLLATE NOCASE,
+    name      TEXT NOT NULL COLLATE NOCASE,
+    value     TEXT NOT NULL DEFAULT '',
+    remark    TEXT,
+    CONSTRAINT un_config_value UNIQUE (role, name, value));
+CREATE UNIQUE INDEX ux_config_one_active ON config (role, name)
+    WHERE active = 1;
+CREATE UNIQUE INDEX ux_config_one_default ON config (role, name)
+    WHERE isdefault = 1;
+"""
+
+
+def make_config(path: Path, rows) -> None:
+    """rows: (rowid, role, name, value, active, isdefault)."""
+    con = sqlite3.connect(path)
+    con.executescript(_CONFIG)
+    con.executemany("INSERT INTO config (rowid, role, name, value, active, "
+                    "isdefault) VALUES (?, ?, ?, ?, ?, ?)", rows)
+    con.commit()
+    con.close()
+
+
+class SettingsTableTest(MergeRun, unittest.TestCase):
+    """
+    Desktop: a.x = 1 (active, default) | a.y = 5 (active), 6 (history) |
+             a.z = 7 (active; desktop-only setting)
+    Pi:      a.x = 1 (retired), 2 (active, default; new row) |
+             A.Y = 5 (active; role in other case) | a.w = 9 (new setting)
+    Rowids clash on purpose: config rowids differ between the databases.
+    """
+
+    def setUp(self):
+        self.make_folder()
+        make_config(self.live, [(1, "a", "x", "1", 1, 1),
+                                (2, "a", "y", "5", 1, 0),
+                                (3, "a", "y", "6", 0, 0),
+                                (4, "a", "z", "7", 1, 0)])
+        make_config(self.pi, [(1, "a", "x", "1", 0, 0),
+                              (2, "A", "Y", "5", 1, 0),
+                              (3, "a", "x", "2", 1, 1),
+                              (4, "a", "w", "9", 1, 0)])
+        self.live_bytes = self.live.read_bytes()
+
+    def active(self, flag="active"):
+        return dict(self.query(f"SELECT name, value FROM config "
+                               f"WHERE {flag} = 1"))
+
+    def test_found_from_the_schema(self):
+        rcon, lcon = sqlite3.connect(self.pi), sqlite3.connect(self.live)
+        kind, spec = merge.table_kind(rcon, lcon, "config")
+        diffs = merge.plan_flags(rcon, lcon, "config", spec)
+        rcon.close()
+        lcon.close()
+        self.assertEqual(kind, "settings")
+        self.assertEqual(spec.identity.columns, ("role", "name", "value"))
+        self.assertEqual(sorted(spec.flags), ["active", "isdefault"])
+        self.assertEqual([(d.label, d.column, d.local, d.pi, d.suggest)
+                          for d in diffs],
+                         [("a.w", "[active]", "(none)", "9", "p"),
+                          ("a.x", "[active]", "1", "2", "l"),
+                          ("a.x", "[isdefault]", "1", "2", "l")])
+
+    def test_apply_suggestions(self):
+        self.assertEqual(self.run_main("--table", "config",
+                                       ask=Answers("a", "y")), 0)
+        # New rows arrive as history; a.w (new setting) becomes active.
+        self.assertEqual(self.active(), {"x": "1", "y": "5", "z": "7",
+                                         "w": "9"})
+        self.assertEqual(self.active("isdefault"), {"x": "1"})
+        self.assertEqual(self.query("SELECT active, isdefault FROM config "
+                                    "WHERE name = 'x' AND value = '2'"),
+                         [(0, 0)])
+
+    def test_take_the_pi_for_every_setting(self):
+        self.assertEqual(self.run_main("--table", "config",
+                                       ask=Answers("r", "P", "y")), 0)
+        self.assertEqual(self.active(), {"x": "2", "y": "5", "z": "7",
+                                         "w": "9"})
+        self.assertEqual(self.active("isdefault"), {"x": "2"})
+        # The desktop's old values stay, as history.
+        self.assertEqual(self.query("SELECT value FROM config WHERE "
+                                    "name = 'y' ORDER BY value"),
+                         [("5",), ("6",)])
+
+    def test_review_mixed(self):
+        # a.w: Pi; a.x active: Pi; a.x default: desktop.
+        self.assertEqual(self.run_main("--table", "config",
+                                       ask=Answers("r", "p", "p", "l", "y")),
+                         0)
+        self.assertEqual(self.active()["x"], "2")
+        self.assertEqual(self.active("isdefault"), {"x": "1"})
+
+    def test_skip_and_quit_write_nothing(self):
+        self.assertEqual(self.run_main("--table", "config",
+                                       ask=Answers("s")), 0)
+        self.assertEqual(self.live.read_bytes(), self.live_bytes)
+        self.assertEqual(self.run_main("--table", "config",
+                                       ask=Answers("r", "q")), 1)
+        self.assertEqual(self.live.read_bytes(), self.live_bytes)
+
+    def test_dry_run(self):
+        self.assertEqual(self.run_main("--table", "config", "--dry-run",
+                                       ask=Answers()), 0)
+        self.assertIn("2 to add", self.stdout)
+        self.assertIn("a.x [active]", self.stdout)
+        self.assertEqual(self.live.read_bytes(), self.live_bytes)
+
+
+def make_versioned(path: Path, rows) -> None:
+    """rows: (rowid, name, x, active) in a roi-shaped table."""
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE v (rowid INTEGER PRIMARY KEY, name TEXT, "
+                "x REAL, active INTEGER NOT NULL DEFAULT 1)")
+    con.executemany("INSERT INTO v VALUES (?, ?, ?, ?)", rows)
+    con.commit()
+    con.close()
+
+
+class VersionedTableTest(MergeRun, unittest.TestCase):
+    """A roi-shaped table: rows matched by rowid, rowids never changed."""
+
+    BASE = [(1, "bound", 1.0, 0), (2, "bound", 2.0, 1), (3, "chip", 5.0, 1)]
+
+    def setUp(self):
+        self.make_folder()
+
+    def rows(self):
+        return self.query("SELECT rowid, name, x, active FROM v ORDER BY 1")
+
+    def plan(self):
+        rcon, lcon = sqlite3.connect(self.pi), sqlite3.connect(self.live)
+        try:
+            self.assertEqual(merge.table_kind(rcon, lcon, "v")[0],
+                             "versioned")
+            cols, _, _ = merge.shared_columns(rcon, lcon, "v")
+            return merge.plan_versioned(rcon, lcon, "v", cols)
+        finally:
+            rcon.close()
+            lcon.close()
+
+    def setup_pi_ahead(self):
+        make_versioned(self.live, self.BASE)
+        pi = [(1, "bound", 1.0, 0), (2, "bound", 2.0, 0), (3, "chip", 5.0, 1),
+              (4, "bound", 3.0, 1)]
+        make_versioned(self.pi, pi)
+        return pi
+
+    def test_pi_ahead_takes_rows_and_flags(self):
+        pi = self.setup_pi_ahead()
+        plan = self.plan()
+        self.assertEqual(plan.situation, "pi_ahead")
+        self.assertEqual(plan.flag_diffs, [(2, 1, 0)])
+        self.assertEqual(self.run_main("--table", "v",
+                                       ask=Answers("a", "y")), 0)
+        self.assertEqual(self.rows(), pi)
+
+    def test_pi_ahead_skip(self):
+        self.setup_pi_ahead()
+        self.assertEqual(self.run_main("--table", "v", ask=Answers("s")), 0)
+        self.assertEqual(self.rows(), self.BASE)
+
+    def test_desktop_ahead_keeps_by_default(self):
+        desk = self.BASE[:1] + [(2, "bound", 2.0, 0), self.BASE[2],
+                                (4, "bound", 9.0, 1)]
+        make_versioned(self.live, desk)
+        make_versioned(self.pi, self.BASE)
+        self.assertEqual(self.plan().situation, "desktop_ahead")
+        self.assertEqual(self.run_main("--table", "v", ask=Answers("")), 0)
+        self.assertEqual(self.rows(), desk)
+        self.assertIn("Push them to the Pi", self.stdout)
+
+    def test_desktop_ahead_replace_names_what_it_drops(self):
+        make_versioned(self.live, self.BASE + [(4, "bound", 9.0, 0)])
+        make_versioned(self.pi, self.BASE)
+        ask = Answers("m", "y")
+        self.assertEqual(self.run_main("--table", "v", ask=ask), 0)
+        self.assertIn("drops desktop rowids 4", ask.prompts[0])
+        self.assertEqual(self.rows(), self.BASE)
+
+    def test_flags_only(self):
+        make_versioned(self.live, self.BASE)
+        make_versioned(self.pi, [(1, "bound", 1.0, 1), (2, "bound", 2.0, 0),
+                                 self.BASE[2]])
+        self.assertEqual(self.plan().situation, "flags_only")
+        self.assertEqual(self.run_main("--table", "v", ask=Answers("k")), 0)
+        self.assertEqual(self.rows(), self.BASE)
+        self.assertEqual(self.run_main("--table", "v",
+                                       ask=Answers("p", "y")), 0)
+        self.assertEqual([r[3] for r in self.rows()], [1, 0, 1])
+
+    def test_diverged(self):
+        make_versioned(self.live, self.BASE + [(4, "desk", 4.0, 1)])
+        make_versioned(self.pi, self.BASE + [(4, "pi", 4.5, 1),
+                                             (5, "pi", 5.5, 1)])
+        plan = self.plan()
+        self.assertEqual(plan.situation, "diverged")
+        self.assertEqual(plan.collisions, [4])
+        self.assertEqual(self.run_main("--table", "v", ask=Answers("")), 0)
+        self.assertEqual(self.rows()[-1], (4, "desk", 4.0, 1))
+        self.assertEqual(self.run_main("--table", "v",
+                                       ask=Answers("m", "y")), 0)
+        self.assertEqual(self.rows()[-1], (5, "pi", 5.5, 1))
+
+    def test_refused_change_leaves_table_as_it_was(self):
+        # A unique index the Pi's rows would break on the desktop.
+        make_versioned(self.live, self.BASE)
+        make_versioned(self.pi, self.BASE + [(4, "chip", 5.0, 0)])
+        con = sqlite3.connect(self.live)
+        con.execute("CREATE UNIQUE INDEX ux_v ON v (name, x)")
+        con.close()
+        con = sqlite3.connect(self.pi)
+        con.execute("CREATE UNIQUE INDEX ux_v ON v (name, x, active)")
+        con.close()
+        status = self.run_main("--table", "v", ask=Answers("a"))
+        self.assertEqual(status, 0)
+        self.assertIn("couldn't change v", self.stdout)
+        self.assertEqual(self.rows(), self.BASE)
+
+    def test_rowid_ranges(self):
+        self.assertEqual(merge.rowid_ranges([41, 43, 42, 80, 7]),
+                         "7, 41-43, 80")
 
 
 class ColumnDefinitionTest(unittest.TestCase):
