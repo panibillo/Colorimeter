@@ -87,7 +87,7 @@ command line, or the functions below that read one table for a purpose.
 | `sqlite3 src/colorimeter.sqlite "SELECT * FROM sample_roi WHERE samp_no='C1038'"` | Current | Plain query. Swap the table and condition as needed. | Terminal. |
 | `analysis_1.read_sample_roi(samp_no, sec)` | **Current** | Reads one section's stored pad geometry back out of `sample_roi`. | Returns a dict. |
 | `analysis_1.models()` / `whitecorr.load_models()` | **Engine** | Reads the `layermodels` rows in force (the gray-chip flat-field polynomials). | Returns `{(led, layer): LayerModel}`. |
-| `desktop/fetch_samplerows_from_pi.py --list-tables` | **Current** | Lists the tables in the Pi's database. (Copying rows is in [pi_transfer_tools.md](pi_transfer_tools.md).) | Terminal. |
+| `desktop/merge_pi_db.py --list-tables` | **Current** | Lists the tables in the Pi's database. (Copying rows is in [pi_transfer_tools.md](pi_transfer_tools.md).) | Terminal. |
 
 Things to know:
 

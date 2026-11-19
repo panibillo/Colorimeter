@@ -567,20 +567,27 @@ dataset occupied, so rewriting into the same file grows it every time.
 
 ### 8.9 Syncing a table from the Pi
 
-`desktop/fetch_samplerows_from_pi.py` now updates **any** table, not just
-`samples`:
+`desktop/merge_pi_db.py` (formerly `fetch_samplerows_from_pi.py`) updates
+**any** table, not just `samples`.  `--from-file PATH` uses a Pi database
+already pulled to the desktop instead of fetching one with scp:
 
-    .venv/bin/python3 desktop/fetch_samplerows_from_pi.py --list-tables
-    .venv/bin/python3 desktop/fetch_samplerows_from_pi.py --table roi --dry-run
-    .venv/bin/python3 desktop/fetch_samplerows_from_pi.py --table roi
+    .venv/bin/python3 desktop/merge_pi_db.py --list-tables
+    .venv/bin/python3 desktop/merge_pi_db.py --table roi --dry-run
+    .venv/bin/python3 desktop/merge_pi_db.py --table roi
+    .venv/bin/python3 desktop/merge_pi_db.py --from-file rpizero3_2026-11-18 C1056
 
 | mode | when |
 |---|---|
 | `upsert` | match on a natural key (`samp_no COLLATE NOCASE` for `samples`); other local rows untouched.  The old behaviour, now explicit |
 | `mirror` | replace the whole local table from the remote, preserving `rowid`, in one transaction.  What `roi`, `exposure`, `layermodels` and `colorcard` need, since they are append-only history keyed by `rowid` and a per-row upsert would leave stale `active=1` rows behind |
 
-Each table has a default mode; `--mode` overrides it.  The local database is
-backed up to `<db>.bak-<date>` before any write unless `--no-backup`.
+Each table has a default mode; `--mode` overrides it.  Changes are made in a
+staging copy (`<db>.merging`) and swapped in only after an integrity check and
+a yes (`--yes` skips the question).  The live database is first backed up to
+`<db>.bak-<YYYY-MM-DD-HHMM>`, never overwriting an older backup, unless
+`--no-backup`.  The run refuses to start while the Colorimeter program is
+running or a `-journal` file sits beside the database, and it won't write if
+the live file changed while it was working.
 
 Two cautions.  Mirroring `config` overwrites desktop-local settings, and
 `config` carries a partial unique index (`ux_config_one_active`) that a

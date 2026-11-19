@@ -1,6 +1,7 @@
 # Desktop tools: moving files and data between the desktop and the Pi
 
-Last reviewed: 2026-11-11 (sync_from_pi.sh deleted the same day).
+Last reviewed: 2026-11-18 (fetch_samplerows_from_pi.py renamed merge_pi_db.py
+and given a staging copy; sync_from_pi.sh deleted 2026-11-11).
 
 This document lists the scripts that copy files between this desktop and
 the Colorimeter Pi (`rpizero3`): program files going to the Pi, and
@@ -67,9 +68,14 @@ Example:
 holds desktop-only tables (`sample_roi`), so it shouldn't simply be
 replaced by the Pi's copy.
 
-**Method.** `fetch_samplerows_from_pi.py` copies the Pi's database into a
-scratch file, then copies selected rows into the local database. It backs
-up the local database first. It works in one of two ways per table:
+**Method.** `merge_pi_db.py` (formerly `fetch_samplerows_from_pi.py`) reads
+the Pi's database, either a copy already pulled (`--from-file`) or one it
+fetches into a scratch file, then copies selected rows into a staging copy
+of the local database (`colorimeter.sqlite.merging`). After an integrity
+check and a yes, it backs up the local database and swaps the staging copy
+in. Answering no, or any error, leaves the local database unchanged. It
+refuses to start while the Colorimeter program is running. It works in one
+of two ways per table:
 
 - **upsert**: matches rows on a natural key (`samp_no` for `samples`) and
   leaves other local rows alone.
@@ -81,14 +87,15 @@ It refuses `sample_roi`, which exists only on the desktop.
 
 | Script | Status | What it does | Output, and where it goes |
 |---|---|---|---|
-| `desktop/fetch_samplerows_from_pi.py` | **Current** | `C1039 C1040` copies those `samples` rows. `--table roi` copies a table. `--list-tables`, `--dry-run`, `--mode`, `--no-backup`, `--remote` (default `rpizero3`). | Database rows in `src/colorimeter.sqlite`; backup at `src/colorimeter.sqlite.bak-<date>`. |
+| `desktop/merge_pi_db.py` | **Current** | `C1039 C1040` copies those `samples` rows. `--table roi` copies a table. `--from-file PATH` uses a pulled copy. `--list-tables`, `--dry-run`, `--mode`, `--yes`, `--no-backup`, `--remote` (default `rpizero3`). Caution: upserting a `samples` row the desktop already has overwrites desktop edits such as `manual_read`; name only new samples until conflict handling is added. | Database rows in `src/colorimeter.sqlite`; backup at `src/colorimeter.sqlite.bak-<YYYY-MM-DD-HHMM>`, never overwritten. |
 | `pulldb.sh [dest]` | **Current** | Copies the Pi's whole database to a dated file. It never overwrites a file; it adds the minute to the name if needed. Host fixed to `rpizero3`. (The header comment calls it `pullpidb.sh`.) | `~/R/pi/colorimeter_<date>.sqlite` by default, or the path given. |
 
 Examples:
 
-    .venv/bin/python3 desktop/fetch_samplerows_from_pi.py --dry-run C1039 C1040
-    .venv/bin/python3 desktop/fetch_samplerows_from_pi.py C1039 C1040
-    .venv/bin/python3 desktop/fetch_samplerows_from_pi.py --table layermodels
+    .venv/bin/python3 desktop/merge_pi_db.py --dry-run C1039 C1040
+    .venv/bin/python3 desktop/merge_pi_db.py C1039 C1040
+    .venv/bin/python3 desktop/merge_pi_db.py --from-file rpizero3_2026-11-18 C1056
+    .venv/bin/python3 desktop/merge_pi_db.py --table layermodels
 
 Caution: mirroring `config` overwrites desktop-local settings
 (`HOWTO.md` §8.9).
@@ -109,7 +116,7 @@ with the local file.
 
 **This replaces the whole database on the Pi.** Any `samples` rows the Pi
 recorded since the last pull are lost from the live file (they survive in
-the backup). Pull them first with `fetch_samplerows_from_pi.py`, and stop
+the backup). Pull them first with `merge_pi_db.py`, and stop
 the Colorimeter program on the Pi before pushing. The desktop-only
 `sample_roi` table travels along; the Pi ignores it.
 
@@ -146,10 +153,10 @@ What to run on the Pi after `push_pi_scripts.sh` is in
 ## Typical round trip after a session of captures
 
 1. `./pull_captures.sh rpizero3 C10nn` — the new archives.
-2. `.venv/bin/python3 desktop/fetch_samplerows_from_pi.py C10nn …` — their
+2. `.venv/bin/python3 desktop/merge_pi_db.py C10nn …` — their
    `samples` rows.
 3. If the Pi's ROIs or models changed:
-   `fetch_samplerows_from_pi.py --table roi` (or `layermodels`).
+   `merge_pi_db.py --table roi` (or `layermodels`).
 4. Analyze on the desktop.
 5. Only if the desktop made rows the Pi needs: stop the program on the Pi,
    then `./pushdb.sh`.
@@ -159,7 +166,7 @@ What to run on the Pi after `push_pi_scripts.sh` is in
 ## Removed
 
 - `sync_from_pi.sh` (deleted 2026-11-11). Its paths were still placeholders,
-  so it never ran. `pull_captures.sh` and `fetch_samplerows_from_pi.py`
+  so it never ran. `pull_captures.sh` and `merge_pi_db.py`
   cover what is pulled back from the Pi.
 
 ---
