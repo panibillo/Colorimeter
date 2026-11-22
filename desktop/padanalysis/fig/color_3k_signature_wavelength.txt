@@ -1,0 +1,59 @@
+color_3k_*.png -- step 3k, new ways to compare colors (made by
+color_study.py, regions_3k, show_3k; strips as in step 3i: C1057 5,
+C1052 12.8, C1053 20.1, C1054 40, C1056 80, C1058 160, C1055 600 ug/L,
+treatments.standard_conc)
+
+A (absorbance) = -log10(post-image / the strip's own pre-image lined up),
+per pixel and channel.  Bigger = darker, more dye.  0 = unchanged.
+A channel is one LED with one camera layer, e.g. cyan.Gr (cyan LED, the
+green pixels that share a row with red ones).  Only interior pixels (8 or
+more layer px from every pad edge) are used.
+
+Line colors (signature and regions figures): each strip's color as the
+eye might name it, estimated from its own A: red from amber.R and
+red_orange.R, green from green.Gb and green.Gr, blue from royal_blue.B and
+blue.B.  The three are scaled to the same strength for every strip, so the
+color shows the hue only; how dark the strip is shows in the y values.
+
+color_3k_signature_wavelength.png
+  x: channels, LED by LED from violet (short wavelength) to photo_red
+     (long), and within an LED the camera layers B, Gb, Gr, R that it
+     reaches.  Thin gray lines separate LEDs.
+  top y: the strip's mean A over its interior.  Dotted gray: the noise of
+     one pixel in that channel (camera + paper texture, from neighboring
+     pixels); a pad mean is far less noisy.
+  bottom y: the same line divided by its own largest value, so lines of
+     the same color lie on each other whatever the amount.
+
+color_3k_signature_rank.png
+  As above, with the channels in order of importance: step 3i removed
+  channels one at a time, each time the one whose loss hurt the worst of
+  yellow, orange and brown least.  Here the order is reversed: the channel
+  kept longest is first.  The order depends on step 3i's references
+  (yellow C1057, orange C1054, brown C1055).
+
+color_3k_regions.png
+  One row per strip.  Each strip's interior pixels are sorted by their
+  average A over all 22 channels and split into thirds.
+  left: map of the pad, dark gray = darkest third, light gray = lightest
+     third, white = middle third.
+  middle: mean A per channel of the darkest third (solid) and the lightest
+     third (dashed).
+  right: each of the two lines divided by its own largest value.  If the
+     darker pixels just hold more of the same color, the two lines lie on
+     each other.  Where they part, the darker pixels hold a different
+     color mix.
+
+color_3k_sorted.png
+  One column per strip.  For each LED, the one camera layer with the
+  least noise; a channel is drawn only if the strip's median A in it is at
+  least 3 x its per-pixel noise.  Line colors: the LED's own color.
+  x: pixel rank, darkest first, as a fraction of the strip's interior
+     pixels (0 = darkest pixel, 1 = lightest).  Each channel is sorted on
+     its own, so a given x is not the same pixel in every line.
+  top y: A.
+  bottom y: A divided by that channel's median over the strip.  If one
+     color varies in amount from pixel to pixel, the lines lie on each
+     other.  A channel near its ceiling (about 0.77 A) gives a flatter
+     line.  Weak channels spread wider because their noise is a larger
+     share of their A.
