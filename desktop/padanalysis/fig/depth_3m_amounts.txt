@@ -1,0 +1,21 @@
+depth_3m_amounts.png  (depth_study.py, show_amounts_3m; step 3m (b1))
+
+One row per pad: each original strip's surface (C file), then its shaved
+pad (S file).  Columns: the camera's color photo; maps of the even
+darkening e, the Y, O and B amounts, and the leftover (rms over channels of
+measured minus fitted A, mA).  One color scale per column, shared by all
+rows; darker = more.  Gray = not fitted.
+
+The fit (depth_study.py, fit_pixels): for every interior pixel (8 or more
+layer px from every pad edge), its list of A over the channels is
+    A[c] = e + Y * y[c] + O * o[c] + B * b[c] + leftover[c]
+where y, o, b are the reference strips' mean lists (Y C1052 12.8 ug/L, O
+C1054 40 ug/L, B C1071 320 ug/L), each scaled to 1 in its darkest channel,
+so an amount is "A in that color's darkest channel".  e is the even
+darkening, the same in every channel (shadows from the shaving's ridges,
+surface effects).  Channels are weighted by 1 / (dry-pad texture)^2.
+A = -log10(R / dry-pad R): bigger = darker.  Shaved pads are divided by a
+smooth model of the original strip's pre-image; surfaces by their own
+pre-image lined up (as step 3l).  G = mean of the Gb and Gr layers.
+S1070 was cut from the strip whose post-image is in C1068.h5 (= C1070.h5's
+post-image; C1070.h5's pre-image shows an empty holder).

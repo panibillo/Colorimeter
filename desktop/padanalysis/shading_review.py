@@ -70,7 +70,7 @@ INNER_PX = 4.0
 
 # ── data ───────────────────────────────────────────────────────────────
 
-def frame(samp_no, cell, sec=a1.PRE) -> dict:
+def frame(samp_no, cell, sec=a1.PRE, clip_ok=0.0) -> dict:
     """
     One channel of one photo, before and after the gray-chip polynomial.
 
@@ -78,6 +78,9 @@ def frame(samp_no, cell, sec=a1.PRE) -> dict:
         samp_no: scalar str, sample number, e.g. "C1032".
         cell: (LED, Bayer layer), e.g. ("royal_blue", "B").
         sec: scalar str, a1.PRE for the pre-image, "" for the measurement.
+        clip_ok: largest share of the pad allowed at the clipping ceiling
+            when no exposure is free of it (`a1.rung_verdict`); pixels at
+            the ceiling in any averaged frame are then NaN.  0 = strict.
 
     Returns:
         Dict, every array (rows, cols) on this photo's own grid, NaN at
@@ -89,6 +92,8 @@ def frame(samp_no, cell, sec=a1.PRE) -> dict:
             'inner' array bool, the pad eroded INNER_PX;
             'chip1', 'chip2'  array bool, the gray chips;
             'rung'  scalar str, the exposure read;
+            'clipped' scalar int, pixels left out at the ceiling
+                    (clip_ok > 0 only; else 0);
             'frames'  list of str, the frames averaged into 'sig': rung
                     and its repeats at the same exposure_us
                     (`a1.repeat_labels`; one frame before C1049);
@@ -99,21 +104,25 @@ def frame(samp_no, cell, sec=a1.PRE) -> dict:
     (Bill, 2026-11-15).
     """
     led, layer = cell
-    rung, why = a1.rung_verdict(samp_no, cell, sec)
+    rung, why = a1.rung_verdict(samp_no, cell, sec, clip_ok=clip_ok)
     if rung is None:
         raise RuntimeError(f"{samp_no} {sec or 'post'} {a1.cell_name(cell)}: "
                            f"{why}")
     c = a1.open_sample(samp_no, sec)
-    frames = a1.repeat_labels(samp_no, cell, rung, sec)
-    sig = np.mean([c.layer(led, lab, layer)[0] for lab in frames],
-                  axis=0).astype(float)   # (rows, cols): mean over frames
+    frames = a1.repeat_labels(samp_no, cell, rung, sec, clip_ok=clip_ok)
+    got = [c.layer(led, lab, layer) for lab in frames]
+    sig = np.mean([g[0] for g in got], axis=0).astype(float)  # mean over frames
+    clipped = np.zeros(sig.shape, bool)
+    if clip_ok > 0:             # strict default: nothing changes
+        clipped = np.any([g[1] >= a1.SATURATED_DN for g in got], axis=0)
+        sig[clipped] = np.nan
     hot = a1._hot(samp_no, sec)
     chip1 = a1._region(samp_no, a1.ROIGRAY1, sec) & ~hot
     chip2 = a1._region(samp_no, a1.ROIGRAY2, sec) & ~hot
     div = padphot.divisor_map(a1.models()[cell], c.bound, chip1, chip2, sig)
     sig[hot] = np.nan
     pad = a1.pad_of(samp_no, sec)
-    return dict(sig=sig, div=div, R=sig / div,
+    return dict(sig=sig, div=div, R=sig / div, clipped=int(clipped.sum()),
                 pad=pad.mask(0) & ~hot, inner=pad.mask(INNER_PX) & ~hot,
                 chip1=chip1, chip2=chip2, rung=rung, frames=frames,
                 exposure_us=float(c.exposure_us(led, rung)))

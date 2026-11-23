@@ -3546,12 +3546,18 @@ ABOUT_3K = {
 
 #: First sample of the 3l set.
 FIRST_3L = "C1052"
+#: Samples never used, with the reason.  C1070 (Bill, 2026-11-22: "don't
+#: use C1070"): its pre-image shows the empty holder, and its post-image is
+#: identical, all 164 layers, to C1068.h5's, so it is the same measurement
+#: as C1068 (strip C1066 exposed a second time).
+EXCLUDE_3L = {"C1070": "same post-image as C1068; pre-image of an empty "
+                       "holder"}
 
 
-def treated_since_3l(first=FIRST_3L):
+def treated_since_3l(first=FIRST_3L, exclude=EXCLUDE_3L):
     """
     Bill's rule (2026-11-22): every C sample from `first` on that has a row
-    in the treatments table, in sample order.  C1070 has none, so it is out.
+    in the treatments table, in sample order, except `exclude`.
 
     Returns:
         dict sample -> file (the same name).
@@ -3565,11 +3571,12 @@ def treated_since_3l(first=FIRST_3L):
         conn.close()
     n0 = int(first[1:])
     got = sorted(r[0] for r in rows if r[0][1:].isdigit()
-                 and int(r[0][1:]) >= n0)
+                 and int(r[0][1:]) >= n0 and r[0] not in exclude)
     return {s: s for s in got}
 
 
-#: The strips, sample -> file: C1052-C1069 and C1071 as of 2026-11-22.
+#: The strips, sample -> file: C1052-C1069 and C1071 as of 2026-11-22
+#: (C1070 has a treatments row since 2026-11-22 but is excluded).
 FILES_3L = treated_since_3l()
 #: The blank (distilled water, 0 ug/L): not used in any fit.
 BLANK_3L = "C1061"

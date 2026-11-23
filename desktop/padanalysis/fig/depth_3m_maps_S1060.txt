@@ -1,0 +1,28 @@
+depth_3m_maps_S1060.png  (depth_study.py, show_maps_3m; step 3m (a))
+
+S1060 is the pad of C1060, shaved by hand after its post-image was
+taken: some of the original thickness remains, and the cut runs unevenly
+down to the back.  The question: is the interior a different color from
+the surface?
+
+Top row: the camera's own color photos (not a measurement), C1060's
+post-image and S1060, cropped around the pad.
+
+Then one row per channel (LED.layer; G = mean of the two green layers Gb
+and Gr):
+  col 1  A of C1060's surface: -log10(R_post / R_pre-image lined up), per
+         pixel, as in step 3l.
+  col 2  A of the shaved pad: -log10(R_shaved / R_model), where R_model is
+         a smooth polynomial (degree 2 across and down the pad) fitted
+         to C1060's pre-image over its interior and carried onto the
+         shaved pad by lining up the pad rectangles.  Paper texture does
+         not cancel here (about 0.006-0.008 A per pixel).
+         Cols 1 and 2 share one color scale: darker brown = bigger A =
+         more dye; pale = 0 = as light as the dry pad.  Gray = outside
+         the fitted pad (not drawn).
+  col 3  the shaved pad's measured R (pixel / gray-chip level at that
+         pixel), gray scale, brighter = lighter: the raw beside col 2.
+  col 4  histograms of A over the two interiors (outlined in the maps: 8
+         or more layer px from every edge).  Right = darker.
+R = reflectance, the pixel divided by the gray-chip level at that pixel;
+bigger = lighter.  A = absorbance scale, bigger = darker.

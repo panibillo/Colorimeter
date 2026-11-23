@@ -18,7 +18,8 @@ reference colors (Y C1052, O C1054/C1067, B C1071) or is shown to differ
 from all of them by more than replicate strips differ.
 
 THE SAMPLES.  Bill shaved three exposed pads (2026-11-22): S1060 from
-C1060 (80 ug/L), S1064 from C1064 (40 ug/L), S1070 from C1070 (100 ug/L).
+C1060 (80 ug/L), S1064 from C1064 (40 ug/L), S1070 from C1070 (100 ug/L;
+the same strip as C1068, see FILES_3M).
 The shaving is uneven: some of the original thickness remains, and the cut
 runs gradually down to the back, so each shaved pad shows a range of
 depths.  There is no pre-image of the shaved pad with the same fiber
@@ -51,6 +52,11 @@ Steps (in `run`):
        pad on the same photo (a check only; the bare strip is never a
        reference).
     a  show_maps_3m: figure -> fig/depth_3m_maps_<sample>.png (+ .txt).
+    b  ref_lists_3m, amounts_3m: every interior pixel, of the shaved pad
+       and of the original's surface, fitted as an even darkening plus
+       amounts of the reference colors Y, O, B (the 3-color fit), and with
+       V added (the 4-color yardstick).  Figures -> fig/depth_3m_amounts.png,
+       fig/depth_3m_shares.png (+ .txt).
 
 Run:  cd desktop/padanalysis && ../../.venv/bin/python3 -u depth_study.py
 """
@@ -60,12 +66,19 @@ import json
 import numpy as np
 
 import analysis_1 as a1
+import chain_samples as cs
 import color_study as cst
 import shading_review as sr
 import white_study as ws
 
-#: Shaved pad -> the strip it was cut from (Bill, 2026-11-22).
-FILES_3M = {"S1064": "C1064", "S1060": "C1060", "S1070": "C1070"}
+#: Shaved pad -> the file holding the strip it was cut from (Bill,
+#: 2026-11-22).  S1070 was cut from C1070, but C1070.h5's pre-image shows
+#: the empty holder (no strip), and its post-image is identical, all 164
+#: layers, to C1068.h5's post-image; C1068.h5's pre-image is C1066's (strip
+#: C1066 exposed a second time, 100 ug/L in all).  So S1070 is read against
+#: C1068.h5: the same post-image, and the strip's real pre-image.
+#: C1070.h5 itself is never used (Bill, 2026-11-22).
+FILES_3M = {"S1064": "C1064", "S1060": "C1060", "S1070": "C1068"}
 #: Camera layers.  "G" is the mean of the Gb and Gr layers' R.
 LAYERS_3M = ("B", "G", "R")
 #: LEDs, shortest wavelength first (white has no pre-image).
@@ -105,16 +118,20 @@ def read_R(samp, cell, sec):
         dict: R (array rows x cols, NaN at hot pixels), rung (str, the
         exposure read; for G "Gb rung/Gr rung"), photos (number averaged
         per layer), exposure_us (float), dn (median dark-corrected signal
-        over the pad, DN).
+        over the pad, DN), clipped (pixels left out at the clipping
+        ceiling: allowed on up to a1.CLIP_OK_PAD of the pad, only when no
+        exposure is free of clipping; Bill 2026-11-22).
     Raises:
         RuntimeError: a layer has no usable exposure (`a1.rung_verdict`).
     """
     led, lay = cell
     lays = ("Gb", "Gr") if lay == "G" else (lay,)
-    fr = [sr.frame(samp, (led, x), sec) for x in lays]
+    fr = [sr.frame(samp, (led, x), sec, clip_ok=a1.CLIP_OK_PAD)
+          for x in lays]
     R = np.mean([f["R"] for f in fr], axis=0)
     return dict(R=R, rung="/".join(f["rung"] for f in fr),
                 photos=min(len(f["frames"]) for f in fr),
+                clipped=sum(f["clipped"] for f in fr),
                 exposure_us=fr[0]["exposure_us"],
                 dn=float(np.nanmedian(np.mean([f["sig"] for f in fr], 0)
                                       [fr[0]["pad"]])))
@@ -442,6 +459,281 @@ bigger = lighter.  A = absorbance scale, bigger = darker.
 """
 
 
+# ── step (b): each pixel as even darkening + reference colors ──────────
+
+#: Reference strips, as in 3l: V = mean of the two 4 ug/L strips (violet
+#: and royal_blue only), Y = C1052 (12.8 ug/L), O = C1054 (40), B = C1071
+#: (320).  Each is that strip's mean A per channel over its interior.
+REFS_3M = {"V": ("C1062", "C1063"), "Y": ("C1052",), "O": ("C1054",),
+           "B": ("C1071",)}
+#: The fits: the 3-color fit (Bill: exactly 3 reaction colors) and the
+#: 4-color fit, kept only as a yardstick of possible improvement.
+FITS_3M = {"Y O B": ("Y", "O", "B"), "V Y O B": ("V", "Y", "O", "B")}
+
+
+def ref_lists_3m(chans, refs=REFS_3M):
+    """
+    Each reference color's list: its strip's mean A per channel over the
+    interior (post-image / its own pre-image lined up, as 3l; G averaged),
+    scaled so that its darkest channel is 1.  An amount of 0.5 then means
+    "0.5 A in that color's darkest channel".
+
+    Args:
+        chans: list of (led, layer).
+        refs: name -> strips averaged.
+
+    Returns:
+        (scaled, raw): dicts name -> list over chans (scaled to 1 at the
+        darkest channel; raw, A).
+    """
+    scaled, raw = {}, {}
+    for k, strips in refs.items():
+        rows = []
+        for s in strips:
+            pre = cs.pre_source(s)
+            zone = ws.zones_of(s, "")[0]["interior"]
+            row = []
+            for cell in chans:
+                post = read_R(s, cell, "")
+                pr = read_R(pre, cell, a1.PRE)
+                on = ws._carry(pre, a1.PRE, s, "", pr["R"], post["R"].shape)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    A = -np.log10(post["R"] / on)
+                row.append(float(np.nanmean(A[zone])))
+            rows.append(row)
+            a1.close_all()
+        v = np.mean(rows, 0)
+        raw[k] = v.tolist()
+        scaled[k] = (v / v.max()).tolist()
+    return scaled, raw
+
+
+def fit_pixels(X, cols, w):
+    """
+    Weighted least squares of every pixel's list of A on the columns.
+
+        A[c] = e + sum_k a_k * col_k[c] + leftover[c]   for every channel c
+
+    e is the even darkening (the same A in every channel: shadows from the
+    shaving's ridges, the paper's surface), a_k the amount of color k.
+    Channel c is weighted by w[c] = 1 / (pre-image texture[c])^2, so a
+    channel whose dry pad is rough counts less.
+
+    Args:
+        X: array (pixels, channels), A.
+        cols: array (channels, k), the scaled reference lists.
+        w: array (channels,), weights.
+
+    Returns:
+        (coef, left): coef array (pixels, 1 + k): e then the amounts;
+        left array (pixels,), rms over channels of the leftover, A.
+    """
+    S = np.column_stack([np.ones(len(w)), cols])        # (channels, 1 + k)
+    h = np.sqrt(w)
+    coef, *_ = np.linalg.lstsq(S * h[:, None], (X * h).T, rcond=None)
+    res = X - (S @ coef).T
+    return coef.T, np.sqrt((res ** 2).mean(1))
+
+
+def amounts_3m(maps, refs, fits=FITS_3M):
+    """
+    Step (b): every interior pixel of each shaved pad and of its original's
+    surface, fitted by `fit_pixels` with each set of reference colors.
+
+    Args:
+        maps: dict shaved -> `maps_3m` result.
+        refs: `ref_lists_3m` scaled lists, name -> {channel name: value}.
+        fits: label -> reference names.
+
+    Returns:
+        dict shaved -> side ('surface', 'shaved') -> dict:
+          rows, cols  pixel positions (layer px);
+          channels    names used;
+          fit label -> dict coef (pixels, 1 + k), left (pixels,),
+                       median (list: e, amounts, leftover; A),
+                       of_mean (the same fit on the pad's mean list).
+    """
+    out = {}
+    for shaved, m in maps.items():
+        names = [n for n in m["A_shaved"] if n in refs["Y"]]
+        w = np.array([1 / m["texture"][n] ** 2 for n in names])
+        out[shaved] = {}
+        for side, key, zkey in (("surface", "A_surface", "int_surface"),
+                                ("shaved", "A_shaved", "int_shaved")):
+            z = m[zkey]
+            X = np.stack([m[key][n][z] for n in names], 1)
+            ok = np.isfinite(X).all(1)
+            rr, cc = np.nonzero(z)
+            d = dict(rows=rr[ok], cols=cc[ok], channels=names)
+            for lab, ks in fits.items():
+                C = np.array([[refs[k][n] for k in ks] for n in names])
+                coef, left = fit_pixels(X[ok], C, w)
+                cm, lm = fit_pixels(X[ok].mean(0, keepdims=True), C, w)
+                d[lab] = dict(coef=coef, left=left,
+                              median=np.median(coef, 0).tolist()
+                              + [float(np.median(left))],
+                              of_mean=cm[0].tolist() + [float(lm[0])])
+            out[shaved][side] = d
+    return out
+
+
+def yellow_share(coef):
+    """Y / (Y + O + B) per pixel from a 'Y O B' coef array (e, Y, O, B)."""
+    t = coef[:, 1:4].sum(1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return coef[:, 1] / t
+
+
+def summarize_amounts_3m(am):
+    """Print the median amounts per pad and side, and the leftover."""
+    print("\nStep 3m (b): each interior pixel = even darkening e + amounts of"
+          " the reference colors\n  (amount = A in that color's darkest "
+          "channel; leftover = rms over channels, mA; medians over pixels)")
+    for shaved, sides in am.items():
+        for side, d in sides.items():
+            for lab in FITS_3M:
+                f = d[lab]
+                ks = FITS_3M[lab]
+                med = f["median"]
+                print(f"  {shaved} {FILES_3M[shaved]} {side:8s} {lab:8s} "
+                      f"e {med[0]:+.3f}  " + "  ".join(
+                          f"{k} {v:+.3f}" for k, v in zip(ks, med[1:-1]))
+                      + f"   leftover {1000 * med[-1]:5.1f} mA (p95 "
+                      f"{1000 * np.percentile(f['left'], 95):5.1f})")
+            ys = yellow_share(d["Y O B"]["coef"])
+            print(f"  {'':15s} {side:8s} yellow share Y/(Y+O+B): median "
+                  f"{np.nanmedian(ys):.2f}, 10th-90th pct "
+                  f"{np.nanpercentile(ys, 10):.2f}-{np.nanpercentile(ys, 90):.2f}"
+                  f";  fit of the mean list: " + " ".join(
+                      f"{v:+.3f}" for v in d["Y O B"]["of_mean"]))
+
+
+def _map(d, vals, shape):
+    """Pixel values back onto a (rows, cols) array, NaN elsewhere."""
+    a = np.full(shape, np.nan)
+    a[d["rows"], d["cols"]] = vals
+    return a
+
+
+def show_amounts_3m(maps, am, savefig=True):
+    """
+    Figure (b1): maps of e, Y, O, B and the leftover (3-color fit), one row
+    per pad and side.  Figure (b2): per shaved pad, the yellow share
+    histogram and Y against O, surface vs shaved.
+    """
+    import matplotlib.pyplot as plt
+    rows = [(s, side) for s in am for side in ("surface", "shaved")]
+    labs = ("even e", "Y", "O", "B", "leftover, mA")
+    cmaps = ("Greys", "YlOrBr", "Oranges", "copper_r", "viridis")
+    vals = {}
+    for s, side in rows:
+        c, left = am[s][side]["Y O B"]["coef"], am[s][side]["Y O B"]["left"]
+        vals[s, side] = [c[:, 0], c[:, 1], c[:, 2], c[:, 3], 1000 * left]
+    lims = []
+    for j in range(5):
+        v = np.concatenate([vals[k][j] for k in rows])
+        lo, hi = np.percentile(v, [1, 99])
+        lims.append((min(lo, 0) if j < 4 else 0, hi))
+    fig, axs = plt.subplots(len(rows), 6, figsize=(13, 2.4 * len(rows)),
+                            layout="constrained")
+    for i, (s, side) in enumerate(rows):
+        f = s if side == "shaved" else FILES_3M[s]
+        z = maps[s]["int_shaved" if side == "shaved" else "int_surface"]
+        b = _box(f, "", z.shape, margin=1)
+        im = _photo(f)
+        axs[i, 0].imshow(im[2 * b[0].start:2 * b[0].stop,
+                            2 * b[1].start:2 * b[1].stop])
+        axs[i, 0].set_title(f"{f} ({'shaved' if side == 'shaved' else 'surface'})"
+                            "\ncamera color photo", fontsize=8)
+        d = am[s][side]
+        for j in range(5):
+            a = _map(d, vals[s, side][j], z.shape)
+            h = axs[i, j + 1].imshow(a[b], cmap=cmaps[j], vmin=lims[j][0],
+                                     vmax=lims[j][1])
+            axs[i, j + 1].set_facecolor("0.85")
+            axs[i, j + 1].set_title(f"{f} {labs[j]}", fontsize=8)
+            if i == len(rows) - 1:
+                fig.colorbar(h, ax=axs[:, j + 1], orientation="horizontal",
+                             fraction=0.02, pad=0.01).set_label(
+                    labs[j] + (" (A in the color's\ndarkest channel)"
+                               if 0 < j < 4 else " (A)" if j == 0 else ""),
+                    fontsize=7)
+    for ax in axs.ravel():
+        ax.set_xticks([])
+        ax.set_yticks([])
+    fig.suptitle("Step 3m (b1): each interior pixel = even darkening e + Y "
+                 "C1052 + O C1054 + B C1071 (3-color fit); darker = more; "
+                 "gray = not fitted (outside the interior)", fontsize=9)
+    fig2, ax2 = plt.subplots(len(am), 2, figsize=(10, 3.2 * len(am)),
+                             layout="constrained")
+    for i, s in enumerate(am):
+        for side, col in (("surface", "saddlebrown"), ("shaved", "goldenrod")):
+            c = am[s][side]["Y O B"]["coef"]
+            lab = f"{s if side == 'shaved' else FILES_3M[s]} {side}"
+            ax2[i, 0].hist(np.clip(yellow_share(c), -0.5, 1.5),
+                           np.linspace(-0.5, 1.5, 81), histtype="step",
+                           color=col, label=lab, density=True)
+            ax2[i, 1].scatter(c[:, 1], c[:, 2], s=3, alpha=0.4, color=col,
+                              label=lab)
+        ax2[i, 0].set_xlabel("yellow share Y / (Y + O + B)  (1 = all "
+                             "yellow, 0 = no yellow)", fontsize=8)
+        ax2[i, 0].set_ylabel("share of pixels (density)", fontsize=8)
+        ax2[i, 0].legend(fontsize=7)
+        ax2[i, 1].set_xlabel("Y amount (A in yellow's darkest channel)",
+                             fontsize=8)
+        ax2[i, 1].set_ylabel("O amount (A in orange's darkest channel)",
+                             fontsize=8)
+        ax2[i, 1].axhline(0, color="gray", lw=0.5)
+        ax2[i, 1].axvline(0, color="gray", lw=0.5)
+        ax2[i, 1].legend(fontsize=7, markerscale=3)
+    fig2.suptitle("Step 3m (b2): surface vs shaved interior, 3-color fit; "
+                  "one point per interior pixel", fontsize=9)
+    if savefig:
+        for name, f, note in (("depth_3m_amounts", fig, NOTE_AMOUNTS),
+                              ("depth_3m_shares", fig2, NOTE_SHARES)):
+            out = FIG / f"{name}.png"
+            f.savefig(out, dpi=90, bbox_inches="tight")
+            out.with_suffix(".txt").write_text(note + NOTE_FIT)
+            print(f"fig saved to {out}")
+    return fig, fig2
+
+
+NOTE_FIT = """
+The fit (depth_study.py, fit_pixels): for every interior pixel (8 or more
+layer px from every pad edge), its list of A over the channels is
+    A[c] = e + Y * y[c] + O * o[c] + B * b[c] + leftover[c]
+where y, o, b are the reference strips' mean lists (Y C1052 12.8 ug/L, O
+C1054 40 ug/L, B C1071 320 ug/L), each scaled to 1 in its darkest channel,
+so an amount is "A in that color's darkest channel".  e is the even
+darkening, the same in every channel (shadows from the shaving's ridges,
+surface effects).  Channels are weighted by 1 / (dry-pad texture)^2.
+A = -log10(R / dry-pad R): bigger = darker.  Shaved pads are divided by a
+smooth model of the original strip's pre-image; surfaces by their own
+pre-image lined up (as step 3l).  G = mean of the Gb and Gr layers.
+S1070 was cut from the strip whose post-image is in C1068.h5 (= C1070.h5's
+post-image; C1070.h5's pre-image shows an empty holder).
+"""
+
+NOTE_AMOUNTS = """\
+depth_3m_amounts.png  (depth_study.py, show_amounts_3m; step 3m (b1))
+
+One row per pad: each original strip's surface (C file), then its shaved
+pad (S file).  Columns: the camera's color photo; maps of the even
+darkening e, the Y, O and B amounts, and the leftover (rms over channels of
+measured minus fitted A, mA).  One color scale per column, shared by all
+rows; darker = more.  Gray = not fitted.
+"""
+
+NOTE_SHARES = """\
+depth_3m_shares.png  (depth_study.py, show_amounts_3m; step 3m (b2))
+
+One row per shaved pad.  Left: histogram of each pixel's yellow share
+Y / (Y + O + B), surface (brown) vs shaved interior (gold); 1 = all yellow,
+0 = no yellow (values outside -0.5..1.5 are drawn at the ends).  Right: each
+pixel's Y amount against its O amount.
+"""
+
+
 def _save(name, obj):
     """Write color_out/<name>.json."""
     (OUT / f"{name}.json").write_text(json.dumps(obj, indent=1))
@@ -455,14 +747,19 @@ def run():
         1, 2  channels_3m, maps_3m, offset_3m -> terminal,
               color_out/depth_3m_<shaved>.json
         a     show_maps_3m -> fig/depth_3m_maps_<shaved>.png (+ .txt)
+        b     ref_lists_3m, amounts_3m -> terminal,
+              color_out/depth_3m_amounts.json; show_amounts_3m ->
+              fig/depth_3m_amounts.png, depth_3m_shares.png (+ .txt)
     """
-    for shaved in ("S1064",):
-        orig = FILES_3M[shaved]
-        if 1:   # steps 1, 2 and figure (a)
-            keep, dropped = channels_3m(shaved, orig)
-            m = maps_3m(shaved, orig, keep)
+    maps, dropped = {}, {}
+    for shaved, orig in FILES_3M.items():     # steps 1 (needed by all)
+        keep, dropped[shaved] = channels_3m(shaved, orig)
+        maps[shaved] = maps_3m(shaved, orig, keep)
+    for shaved, orig in FILES_3M.items():
+        m = maps[shaved]
+        if 0:   # step 2 and figure (a)  (DONE 2026-11-22)
             off = offset_3m(m)
-            summarize_3m(shaved, orig, dropped, m, off)
+            summarize_3m(shaved, orig, dropped[shaved], m, off)
             _save(f"depth_3m_{shaved}", dict(
                 about=dict(
                     what=f"Step 3m steps 1-2: {shaved} shaved from {orig}; "
@@ -476,15 +773,46 @@ def run():
                     pale=f"median A of the palest {PALE_FRAC_3M:.0%} of the "
                          "shaved interior (mean A over channels)",
                     pale_vs_bare="-log10(R pale spots / R bare strip below "
-                                 "the pad, same photo), A",
+                                 "the pad, same photo), A; NaN where the "
+                                 "bare-strip region was not found (S1070)",
                     drypad_vs_bare="-log10(R dry pad / R bare strip) in the "
                                    "original's pre-image, A",
                     texture="rms of the pre-image minus its model over the "
                             "interior, A"),
-                dropped=dropped, reads=m["reads"], texture=m["texture"],
-                offset=off))
-        if 1:
+                dropped=dropped[shaved], reads=m["reads"],
+                texture=m["texture"], offset=off))
             show_maps_3m(shaved, orig, m)
+    if 1:   # step (b)
+        chans = sorted({tuple(n.split(".")) for m in maps.values()
+                        for n in m["A_shaved"]},
+                       key=lambda c: (LEDS_3M.index(c[0]),
+                                      LAYERS_3M.index(c[1])))
+        scaled, raw = ref_lists_3m(chans)
+        names = [name_3m(c) for c in chans]
+        refs = {k: dict(zip(names, v)) for k, v in scaled.items()}
+        am = amounts_3m(maps, refs)
+        summarize_amounts_3m(am)
+        _save("depth_3m_amounts", dict(
+            about=dict(
+                what="Step 3m (b): each interior pixel = e + amounts of the "
+                     "reference colors; depth_study.py amounts_3m",
+                refs="reference lists, mean A per channel over the strip's "
+                     "interior: raw (A) and scaled (1 in the darkest "
+                     "channel); " + ", ".join(f"{k} = {'+'.join(v)}"
+                                              for k, v in REFS_3M.items()),
+                median="per pad and side, per fit: median over pixels of "
+                       "e, the amounts (A in each color's darkest channel), "
+                       "and the leftover (rms over channels, A)",
+                of_mean="the same fit on the pad's mean list"),
+            channels=names, refs_raw=raw, refs_scaled=scaled,
+            pads={s: {side: {lab: dict(median=d[lab]["median"],
+                                       of_mean=d[lab]["of_mean"])
+                             for lab in FITS_3M} | dict(
+                                 n_pixels=len(d["rows"]),
+                                 channels=d["channels"])
+                      for side, d in sides.items()}
+                  for s, sides in am.items()}))
+        show_amounts_3m(maps, am)
 
 
 if __name__ == "__main__":

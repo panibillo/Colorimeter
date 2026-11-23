@@ -204,6 +204,12 @@ PAD_RUNG = "e1"
 SATURATED_DN = 1000
 #: Below this mean the cell is read noise, not a measurement.
 MIN_SIGNAL_DN = 25.0
+#: Largest share of the pad's pixels that may sit at the clipping ceiling
+#: when a channel has no exposure free of clipping (Bill, 2026-11-22: up to
+#: 3 %).  Only on request (`rung_verdict(..., clip_ok=CLIP_OK_PAD)`); the
+#: gray chips must still be free of clipping, and the clipped pixels are
+#: left out (`shading_review.frame` sets them to NaN), not used.
+CLIP_OK_PAD = 0.03
 #: A region with more than this fraction clipped is not measurable.
 MAX_SAT_FRACTION = 0.001
 
@@ -919,7 +925,7 @@ def _measured_region(samp_no, sec="", erode=ERODE) -> np.ndarray:
             | _region(samp_no, ROIGRAY2, sec))
 
 
-def rung_verdict(samp_no, cell, sec="", erode=ERODE) -> tuple:
+def rung_verdict(samp_no, cell, sec="", erode=ERODE, clip_ok=0.0) -> tuple:
     """
     Which rung this cell should be read at, and why -- especially why not.
 
@@ -938,10 +944,15 @@ def rung_verdict(samp_no, cell, sec="", erode=ERODE) -> tuple:
         cell: `(led, layer)`.
         sec: Which sweep -- '' measurement, 'pre' pre-image.
         erode: Layer px backed off the pad edge.
+        clip_ok: largest share of the pad (0..1) allowed at the ceiling,
+            used only when no rung is free of clipping; the chips must be
+            free of it.  0 (the default) = the strict rule.  See
+            CLIP_OK_PAD.
 
     Returns:
         `(rung, reason)`.  `rung` is the label to read, or None.  `reason`
-        is 'ok' or a short phrase naming the screen that rejected it.
+        is 'ok', 'ok, N% of the pad clipped (left out)' (clip_ok only), or
+        a short phrase naming the screen that rejected it.
 
     Example:
         >>> rung_verdict("C1020", ("cyan", "Gr"))        # doctest: +SKIP
@@ -952,7 +963,9 @@ def rung_verdict(samp_no, cell, sec="", erode=ERODE) -> tuple:
     if led not in c.leds:
         return None, "LED not lit in this sweep"
     region = _measured_region(samp_no, sec, erode)
+    pad_r = _region(samp_no, ROISAMPLE, sec, erode)
     best, why = None, "layer dropped by the capture keep screen"
+    fallback = None                  # (rung, level, share of pad clipped)
     for rung in c.labels(led):
         got = c.layer(led, rung, layer)
         if got is None:
@@ -960,8 +973,16 @@ def rung_verdict(samp_no, cell, sec="", erode=ERODE) -> tuple:
         sig, raw = got
         clipped = float((raw[region] >= SATURATED_DN).mean())
         if clipped > 0:
-            why = (f"clipped: {clipped:.0%} of the pad and chips at the "
+            why = (f"clipped: {clipped:.1%} of the pad and chips at the "
                    f"{RAW_MAX} ceiling")
+            on_pad = float((raw[pad_r] >= SATURATED_DN).mean())
+            on_chips = (raw[region & ~pad_r] >= SATURATED_DN).any()
+            if clip_ok > 0 and not on_chips and on_pad <= clip_ok:
+                ok = raw[region] < SATURATED_DN
+                level = float(sig[region][ok].mean())
+                if level >= MIN_SIGNAL_DN and (fallback is None
+                                               or level > fallback[1]):
+                    fallback = (rung, level, on_pad)
             continue
         if (raw[region] <= 0).any():
             why = "dead pixel (0 counts) inside the measured region"
@@ -973,10 +994,16 @@ def rung_verdict(samp_no, cell, sec="", erode=ERODE) -> tuple:
             continue
         if best is None or level > best[1]:
             best = (rung, level)
-    return (best[0], "ok") if best else (None, why)
+    if best:
+        return best[0], "ok"
+    if fallback:
+        return (fallback[0], f"ok, {fallback[2]:.1%} of the pad clipped "
+                             "(left out)")
+    return None, why
 
 
-def repeat_labels(samp_no, cell, rung, sec="", erode=ERODE) -> list:
+def repeat_labels(samp_no, cell, rung, sec="", erode=ERODE,
+                  clip_ok=0.0) -> list:
     """
     The frames to average for one channel: `rung` and every other frame of
     the same LED taken at the same exposure_us, that clips nowhere in the
@@ -997,6 +1024,8 @@ def repeat_labels(samp_no, cell, rung, sec="", erode=ERODE) -> list:
         rung: the label `rung_verdict` chose, e.g. 'e1'.
         sec: '' measurement, 'pre' pre-image.
         erode: layer px backed off the pad edge for the clipping test.
+        clip_ok: as `rung_verdict`: a frame clipped on at most this share
+            of the pad, and nowhere on the chips, is kept.
 
     Returns:
         list of labels, `rung` first.
@@ -1010,8 +1039,14 @@ def repeat_labels(samp_no, cell, rung, sec="", erode=ERODE) -> list:
         if lab == rung or c.exposure_us(led, lab) != us:
             continue
         got = c.layer(led, lab, layer)
-        if got is None or (got[1][region] >= SATURATED_DN).any():
+        if got is None:
             continue
+        hit = got[1] >= SATURATED_DN
+        if hit[region].any():
+            pad_r = _region(samp_no, ROISAMPLE, sec, erode)
+            if not (clip_ok > 0 and not hit[region & ~pad_r].any()
+                    and hit[pad_r].mean() <= clip_ok):
+                continue
         out.append(lab)
     return out
 
