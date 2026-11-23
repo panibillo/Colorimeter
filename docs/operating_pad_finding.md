@@ -180,7 +180,14 @@ explains each value and where it came from.
 - `capture.layer_keep_min_dn` and `layer_keep_max_dn` are not used by the
   strip rule. They stay for the group rule, the white photo and a start-up
   check.
-- Menu → Advanced → Capture Suite always uses the group rule.
+- Menu → Advanced → Capture Suite uses the strip rule too (since 2026-11-22).
+  Its **Reps** box sets the frames taken at each exposure, and starts at
+  `protocol.multiple_exposure_count`. After an LED's frames, every Bayer
+  layer whose brightest test-region pixel is under 50% of 1023 gets a set of
+  Reps frames of its own, at the exposure that puts that pixel at the top
+  target, unless that exposure is over 1.0 s (then it is skipped and noted
+  in the LED's `strip_rule` record). These sets replace the Bus frames, and
+  their frames have role `channel_<layer>`.
 
 ### The exposure_log table (stage 4b, 2026-11-14)
 

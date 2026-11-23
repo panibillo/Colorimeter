@@ -380,6 +380,7 @@ class Arbiter:
         # re-offered (the next free one) each time the screen opens.
         self._suite_name = ""
         self._suite_desc = ""
+        self._suite_reps = ""           # Reps box text; "" until the screen opens
         self._suite_status = ""
         self._suite_saving = ""
         self._suite_colors: list = []
@@ -1741,8 +1742,11 @@ class Arbiter:
     # Runs the sample's own measurement sweep — the LEDs in
     # capture.led_color_order at the saved exposure group, dark frames, closing
     # white — on whatever is in the holder, and saves it as a test image
-    # (capture_image.finish_suite).  Only Name and Desc can be changed here; the
-    # LEDs and spread are shown so the operator can see what will be taken.
+    # (capture_image.finish_suite).  Exposures are found the way a sample's
+    # are (the strip rule, exposure_rule.py), and a Bayer layer left under 50 %
+    # saturated gets a set of frames of its own at an exposure that fills it
+    # (none over 1.0 s).  Reps, Name and Desc can be changed here; the LEDs are
+    # shown so the operator can see what will be taken.
     # Like Capture Image there is no SAVE: BACK leaves, and abandons a capture
     # under way, which then leaves no file.
 
@@ -1755,15 +1759,29 @@ class Arbiter:
         self._suite_render()
 
     def _suite_read_fields(self) -> None:
-        """Keep what the two text boxes show: they are edited by keyboard."""
+        """Keep what the three text boxes show: they are edited by keyboard."""
+        # As many frames per exposure as a sample's capture takes.
+        self._suite_reps = str(config_repo.protocol_multiple_exposure_count())
         if self._pool is None or self._cap_view != "suite":
             return
         self._suite_name = str(self._pool["suite_fld_name"].value).strip()
         self._suite_desc = str(self._pool["suite_fld_desc"].value)
+    #: Most frames per exposure the Reps box accepts.
+    SUITE_MAX_REPS = 20
+
+    def _suite_reps_value(self) -> "int | None":
+        """The Reps box as a whole number, 1..SUITE_MAX_REPS, or None."""
+        try:
+            n = int(str(self._suite_reps).strip())
+        except ValueError:
+            return None
+        return n if 1 <= n <= self.SUITE_MAX_REPS else None
+
 
     def _suite_problem(self) -> "str | None":
         """Why Capture cannot run now, or None."""
         import config_repo
+        self._suite_reps = str(self._pool["suite_fld_reps"].value).strip()
         import test_image_repo
         if not config.capture_led_color_order():
             return "capture.led_color_order names no LEDs"
@@ -1773,6 +1791,8 @@ class Arbiter:
     def _suite_render(self) -> None:
         if self._pool is None:
             return
+        if self._suite_reps_value() is None:
+            return f"Reps must be a whole number, 1 to {self.SUITE_MAX_REPS}"
         from palette import color, rgb
         self._suite_read_fields()
         self._cap_view = "suite"
@@ -1795,7 +1815,10 @@ class Arbiter:
             w.color = w.disabled_color = rgb(*fill_rgb)
             w.text_color = color(text_name)
             w.border_color = None
-        p.put("suite_spread", f"Exposure spread {self._initial_exposure_group()}")
+        p.put("suite_lbl_reps", "Reps", on=lambda: self._suite_hint(
+            "Frames per exposure; an under-50% channel adds its own set"))
+        p.put("suite_fld_reps", self._suite_reps)
+        p.put("suite_spread", "frames per exposure")
         p.put("suite_lbl_name", "Name", on=lambda: self._suite_hint(
             "File name; saved as <name>.h5 in test_image"))
         p.put("suite_fld_name", self._suite_name)
@@ -1828,7 +1851,7 @@ class Arbiter:
     def _suite_capture(self) -> None:
         """Run the measurement sweep and save it under the typed name."""
         import capture_image
-        from capture_runner import CaptureConfig, MODE_NORMAL, RULE_GROUP
+        from capture_runner import CaptureConfig, MODE_NORMAL, RULE_STRIP
         self._suite_read_fields()
         if not self._ledtest_available():
             self._suite_hint("Camera busy - try again later")
@@ -1840,14 +1863,18 @@ class Arbiter:
         part = capture_image.suite_part_path(self._suite_name)
         capture_image.discard_suite(part)       # a leftover from a crashed run
         # The same configuration a sample's measurement gets (see
-        # _measurement_config), less the sample, and written to the part file
-        # -- except the exposure rule: a suite shows and shoots the exposure
-        # group's spread ("Exposure spread N"), so it keeps the group rule
-        # rather than the strip rule a sample now uses (2026-11-14).
+        # _measurement_config), less the sample, and written to the part file:
+        # exposures from the strip rule, the Reps box for the frames per
+        # exposure, and a set of its own for every layer under 50 % saturated.
+        # Its exposure_log rows say 'Capture Suite' in remark; no seed row changes.
+        # (The group is still read, for an LED's seed and the dark frames.)
         cfg = CaptureConfig(mode=MODE_NORMAL,
                             exposure_group=self._initial_exposure_group(),
                             archive_path=part,
-                            exposure_rule=RULE_GROUP)
+                            exposure_rule=RULE_STRIP,
+                            frames_per_set=self._suite_reps_value(),
+                            dim_channel_sets=True,
+                            log_remark="Capture Suite")
         session = self._new_session(cfg)
         if not session.start():
             log.error("Arbiter: image suite failed to start: %s", session.error)
@@ -1860,8 +1887,9 @@ class Arbiter:
         self._suite_saving = self._suite_name
         self._suite_colors = list(cfg.led_colors)
         self._suite_status = "Starting camera..."
-        log.info("Arbiter: image suite %s started (LEDs %s, group %s)",
-                 self._suite_saving, ", ".join(cfg.led_colors), cfg.exposure_group)
+        log.info("Arbiter: image suite %s started (LEDs %s, %d frame(s) per "
+                 "exposure)", self._suite_saving, ", ".join(cfg.led_colors),
+                 cfg.frames_per_set)
         self._suite_render()
 
     def _pump_suite(self, session) -> None:
@@ -7451,7 +7479,16 @@ def _selftest() -> None:
           [arb._pool[f"cap_led{i}"].label for i in (1, 2)], ["G", "R"])
     check("only the suite's LEDs",  arb._pool["cap_led3"].visible, False)
     check("LEDs not pressable",     arb._pool["cap_led1"].enabled, False)
-    check("spread shown",           arb._pool["suite_spread"].text, "Exposure spread 4")
+    check("Reps defaults to the sample's count",
+          arb._pool["suite_fld_reps"].value,
+          str(config.protocol_multiple_exposure_count()))
+    arb._pool["suite_fld_reps"].value = "x"
+    arb._suite_render()
+    check("bad Reps refused",       (arb._pool["menu_ok_btn"].enabled,
+                                     arb._pool["suite_status"].text),
+          (False, f"Reps must be a whole number, 1 to {arb.SUITE_MAX_REPS}"))
+    arb._pool["suite_fld_reps"].value = "2"
+    arb._suite_render()
     check("fixed message",          arb._pool["suite_msg"].text,
           "Capture a complete image suite")
     check("status before",          arb._pool["suite_status"].text, "Press Capture")
@@ -7477,7 +7514,7 @@ def _selftest() -> None:
             break
     check("camera freed",           arb.capture_available(), True)
     check("counted as the read phase counts",
-          "Capturing green 1 of 4" in _seen, True)
+          "Capturing green 2 of 2" in _seen, True)
     check("status says saved",      arb._pool["suite_status"].text,
           f"Saved {_suite_name}.h5")
     _saved = _img_dir / f"{_suite_name}.h5"

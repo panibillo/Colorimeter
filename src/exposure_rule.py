@@ -77,6 +77,7 @@ Public surface
     analysis_layers(color, layers, s) / decision_layers(color, layers, s)
     judge(stats, decision, exposure_us, s) -> (verdict, next_us, layer)
     bus_exposure(stats, color, tus_us, s) -> (bus_us or None, layer, min_dn)
+    channel_exposure(stats, layer, exposure_us, s) -> (us or None, wanted_us)
     keep_layers(color, stats, s) -> (kept layers, {layer: why})
     save_layers(color, stats, s) -> (saved layers, {layer: why})
     edge_left_out(layer, region, s) -> mask of edge pixels the floor test skips
@@ -816,6 +817,61 @@ def bus_exposure(stats: dict, color: str, tus_us: int,
     signal = max(darkest - DARK_DN, 1.0)
     bus = tus_us * (s.noise_floor_dn - DARK_DN) / signal * s.bus_margin
     return _clamp_us(max(bus, tus_us + 1), s), layer, darkest
+
+
+# ── Extra sets for dim channels (Capture Suite, Bill 2026-11-22) ─────────
+# A bench capture of a whole suite wants every Bayer layer of every LED
+# measured well, not only the analysis channels.  After an LED's Tus frames,
+# each layer whose brightest test-region pixel is under DIM_CHANNEL_FRACTION
+# of CLIP_TOP_DN gets a set of its own, at the exposure_us that would put
+# that pixel at the top target -- unless that takes longer than
+# CHANNEL_MAX_US.  (A layer the LED barely lights, such as red.B, would need
+# many seconds and is left as it is.)
+#   DIM_CHANNEL_FRACTION  A layer is "less than 50 % saturated" when its
+#                         brightest pixel is under this fraction of
+#                         clip_top_dn (raw DN, dark level included, as every
+#                         limit in this module).
+#   CHANNEL_MAX_US        The longest exposure_us such a set may use, µs:
+#                         1.0 s.  Not the rule's exposure_cap_us, which only
+#                         bounds the search for Tus.
+DIM_CHANNEL_FRACTION = 0.5
+CHANNEL_MAX_US       = 1_000_000
+
+
+def channel_exposure(stats: dict, layer: str, exposure_us: int,
+                     s: RuleSettings = DEFAULTS) -> "tuple[int | None, int]":
+    """
+    The exposure_us of a dim layer's own set, or None when it needs none.
+
+    Signal grows in proportion to exposure_us, so the layer's brightest
+    test-region pixel is scaled from `exposure_us` to the top target
+    (s.top_target_fraction of s.clip_top_dn), the dark level coming off
+    before the ratio and going back on after, as judge() does.
+
+    Args:
+        stats:       measure()'s result for a Tus frame.
+        layer:       'R', 'Gr', 'Gb' or 'B'.
+        exposure_us: The exposure_us that frame was taken at (as applied).
+        s:           The settings.
+
+    Returns:
+        (us, wanted_us).  us is None when the layer is already at or above
+        DIM_CHANNEL_FRACTION of clip_top_dn (no set needed) or when
+        wanted_us is over CHANNEL_MAX_US (too long to take).  wanted_us is
+        the exposure_us worked out, µs; 0 when the layer needs no set.
+
+    Example (dark 64, target 870): green.B brightest 160 raw at 8000 µs ->
+        8000 x 805.55 / 96 = 67129 µs.
+    """
+    brightest = stats[layer].max_dn
+    if brightest >= DIM_CHANNEL_FRACTION * s.clip_top_dn:
+        return None, 0
+    signal = max(brightest - DARK_DN, 1.0)
+    target = s.top_target_fraction * s.clip_top_dn - DARK_DN
+    wanted = int(round(exposure_us * target / signal))
+    if wanted > CHANNEL_MAX_US:
+        return None, wanted
+    return max(wanted, EXPOSURE_MIN_US), wanted
 
 
 def keep_layers(color: str, stats: dict,

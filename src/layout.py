@@ -234,10 +234,12 @@ IMG_STATUS      = Rect(  6, 204, 308,  34)
 
 # ── Capture Suite (Menu → Advanced → Capture Suite) ───────────────────────────
 # Under the BACK / title / Capture row and the Capture page's LED bar
-# (CAP_LED1, showing only the suite's LEDs, in sweep order): the exposure
-# spread, the file name and description, a fixed message and a status line.
-# Nothing but Name and Desc can be changed here.
-SUITE_SPREAD    = Rect(  6,  90, 308,  20)    # "Exposure spread 3"
+# (CAP_LED1, showing only the suite's LEDs, in sweep order): the number of
+# frames per exposure (Reps, editable) with a note beside it, the file name
+# and description, a fixed message and a status line.
+SUITE_LBL_REPS  = Rect(  4,  86,  40,  26)
+SUITE_FLD_REPS  = Rect( 46,  86,  40,  26)
+SUITE_SPREAD    = Rect( 92,  90, 224,  20)    # "frames per exposure"
 SUITE_LBL_NAME  = Rect(  4, 116,  40,  26)
 SUITE_FLD_NAME  = Rect( 46, 116,  84,  26)
 SUITE_LBL_DESC  = Rect(134, 116,  40,  26)

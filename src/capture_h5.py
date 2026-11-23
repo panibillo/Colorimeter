@@ -156,7 +156,7 @@ from hdf5write import Hdf5Writer
 # Also in 6 (not yet released when added, 2026-11-14): with the strip
 # exposure rule (src/exposure_rule.py) one LED's labels e0, e1, ... may share
 # an exposure_us (several frames at Tus), each lit/<label> group carries
-# attrs `role` ('tus' or 'bus') and `applied_us`, and the LED group carries
+# attrs `role` ('tus', 'bus' or 'channel_<layer>') and `applied_us`, and the LED group carries
 # `tus_us` (and `bus_us`).  Labels still run e0, e1, ... in the order taken.
 SCHEMA_VERSION    = 6
 SUITE_DESCRIPTION = "Colorimeter camtest8 capture suite"
@@ -729,7 +729,7 @@ class CaptureSuiteWriter:
                          store them.
             attrs:       Extra attributes for the label's group, plain
                          numbers and text.  The strip exposure rule stores
-                         `role` ('tus' or 'bus') and `applied_us` here.
+                         `role` ('tus', 'bus' or 'channel_<layer>') and `applied_us` here.
         """
         group = self._lit_group(color, label, whole)
         self._write_layers(group, layers, exposure_us, captured_dt, omit)

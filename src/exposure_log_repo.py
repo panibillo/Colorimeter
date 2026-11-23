@@ -40,7 +40,7 @@ Columns (created in src/db_DDL.sql, not here)
                    bench check)
     archive        the archive's file name, e.g. 'C1048.h5'
     section        'pre' (pre-image) or 'post' (measurement)
-    purpose        'padfind', 'tus' or 'bus'
+    purpose        'padfind', 'tus', 'bus' or 'channel_<layer>' (Capture Suite)
     attempt        the try number while Tus is searched for (1..
                    capture.max_exposure_tries); NULL for every other frame
     label          the archive label the frame is stored under ('e0', ...);

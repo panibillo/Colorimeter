@@ -480,7 +480,7 @@ CREATE TABLE IF NOT EXISTS exposure_log (
     samp_no         TEXT,      -- the sample; NULL for a bench check
     archive         TEXT,      -- archive file name, e.g. 'C1048.h5'
     section         TEXT,      -- 'pre' | 'post'
-    purpose         TEXT,      -- 'padfind' | 'tus' | 'bus'
+    purpose         TEXT,      -- 'padfind' | 'tus' | 'bus' | 'channel_<layer>'
     attempt         INTEGER,   -- try number while Tus is searched; else NULL
     label           TEXT,      -- archive label 'e0', ...; NULL if not stored
                                --   as a lit frame

@@ -131,6 +131,24 @@ class TestLayersAndBus(unittest.TestCase):
         st = R.measure({"R": layer(400, at={(5, 5): 100})}, region())
         self.assertIsNone(R.bus_exposure(st, "amber", 8760)[0])
 
+    def test_channel_exposure_docstring_example(self):
+        """green.B brightest 160 raw at 8000 us -> 8000 x 805.55 / 96 = 67129 us."""
+        st = R.measure({"B": layer(160)}, region())
+        self.assertEqual(R.channel_exposure(st, "B", 8000), (67129, 67129))
+
+    def test_channel_exposure_none_at_half_saturation_or_more(self):
+        st = R.measure({"B": layer(512), "R": layer(870)}, region())
+        self.assertEqual(R.channel_exposure(st, "B", 8000), (None, 0))
+        self.assertEqual(R.channel_exposure(st, "R", 8000), (None, 0))
+        st = R.measure({"B": layer(511)}, region())
+        self.assertIsNotNone(R.channel_exposure(st, "B", 8000)[0])
+
+    def test_channel_exposure_refuses_over_a_second(self):
+        st = R.measure({"B": layer(70)}, region())      # signal 6: x134
+        us, wanted = R.channel_exposure(st, "B", 8000)
+        self.assertIsNone(us)
+        self.assertEqual(wanted, 1_074_067)
+
     def test_keep_layers(self):
         st = R.measure({"B": layer(1023), "Gb": layer(900, at={(3, 3): 1023}),
                         "Gr": layer(150), "R": layer(500)}, region())

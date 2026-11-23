@@ -1876,6 +1876,106 @@ class TestStripRule(CalibratedExposures):
             # At Tus nothing clips, so every layer with signal is kept.
             self.assertGreater(f["/leds/photo_red/lit/e0/Gb"].size, 0)
 
+    # ── The Capture Suite: reps, and a set for each dim channel ─────────
+
+    def _dim_blue(self, factor):
+        """Darken only the B layer of the whole frame (RGGB: odd row, odd col)."""
+        dim = np.ones((FRAME_H, FRAME_W))
+        r, c = divmod(self.cam.bayer_pattern.index("B"), 2)
+        dim[r::2, c::2] = factor
+        self.cam.dim = dim
+
+    def test_frames_per_set_replaces_the_config_count(self):
+        runner = self.make_runner(mode="normal", frames_per_set=2)
+        self.run_to_completion(runner)
+        self.assertEqual(runner._rule.multiple_exposure_count, 2)
+        self.assertEqual(self.led_record(runner)["frames_at_tus"], 2)
+        with self.archive(runner) as f:
+            self.assertEqual(sorted(f["/leds/amber/lit"]), ["e0", "e1"])
+
+    def test_a_dim_layer_gets_a_set_of_its_own(self):
+        self._dim_blue(0.3)          # B peaks near 300 raw: under 50 % of 1023
+        runner = self.make_runner(mode="normal", frames_per_set=2,
+                                  dim_channel_sets=True)
+        self.run_to_completion(runner)
+        rec = self.led_record(runner)
+        self.assertEqual([c["layer"] for c in rec["channel_sets"]], ["B"])
+        cs = rec["channel_sets"][0]
+        self.assertGreater(cs["exposure_us"], rec["tus_us"])
+        self.assertLessEqual(cs["exposure_us"], 1_000_000)
+        self.assertGreaterEqual(cs["max_dn_after"], 0.80 * 1023)
+        self.assertLess(cs["max_dn_after"], 1023)
+        self.assertIsNone(rec["bus_us"])
+        with self.archive(runner) as f:
+            self.assertEqual(sorted(f["/leds/amber/lit"]),
+                             ["e0", "e1", "e2", "e3"])
+            for lb in ("e2", "e3"):
+                self.assertEqual(f[f"/leds/amber/lit/{lb}"].attrs["role"],
+                                 "channel_B")
+                self.assertGreater(f[f"/leds/amber/lit/{lb}/B"].size, 0)
+        # The dark pair covers the longest exposure taken.
+        self.assertEqual(runner._dark_us, [capture_runner.DARK_SHORT_US,
+                                           cs["exposure_us"]])
+
+    def test_a_layer_needing_over_a_second_is_skipped(self):
+        self._dim_blue(0.01)         # B barely above dark: needs ~100x Tus
+        runner = self.make_runner(mode="normal", frames_per_set=1,
+                                  dim_channel_sets=True)
+        self.run_to_completion(runner)
+        rec = self.led_record(runner)
+        self.assertEqual(rec["channel_sets"], [])
+        skipped = rec["channel_sets_skipped"]
+        self.assertEqual([c["layer"] for c in skipped], ["B"])
+        self.assertGreater(skipped[0]["wanted_us"], 1_000_000)
+        with self.archive(runner) as f:
+            self.assertEqual(sorted(f["/leds/amber/lit"]), ["e0"])
+
+    def test_log_remark_is_written_and_no_seed_changes(self):
+        seeds = self._db.read_all("SELECT * FROM exposure WHERE role = 'tus'")
+        last = self._db.read_one(
+            "SELECT COALESCE(MAX(rowid), 0) FROM exposure_log")[0]
+        self._dim_blue(0.3)
+        runner = self.make_runner(mode="normal", dim_channel_sets=True,
+                                  log_remark="Capture Suite")
+        self.run_to_completion(runner)
+        rows = self._db.read_all(
+            "SELECT remark FROM exposure_log WHERE rowid > ?", (last,))
+        self.assertTrue(rows)
+        self.assertEqual({r[0] for r in rows}, {"Capture Suite"})
+        self.assertEqual(
+            self._db.read_all("SELECT * FROM exposure WHERE role = 'tus'"),
+            seeds)
+
+    def test_only_the_first_frame_keeps_its_picture(self):
+        """Memory: the others hold copies of their layers, not the mosaic."""
+        self._dim_blue(0.3)
+        runner = self.make_runner(mode="normal", frames_per_set=2,
+                                  dim_channel_sets=True)
+        kept = []
+        real = capture_runner.CaptureRunner._store_strip_frames
+
+        def spy(r, color, result):
+            kept.extend(f for _, f in result["frames"])
+            return real(r, color, result)
+
+        with unittest.mock.patch.object(
+                capture_runner.CaptureRunner, "_store_strip_frames", spy):
+            self.run_to_completion(runner)
+        self.assertEqual(len(kept), 4)
+        self.assertIsNotNone(kept[0]["bayer"])
+        for f in kept[1:]:
+            self.assertIsNone(f["bayer"])
+            self.assertIsNone(f["rgb"])
+            self.assertTrue(all(a.base is None for a in f["layers"].values()))
+
+    def test_no_channel_sets_unless_asked(self):
+        self._dim_blue(0.3)
+        runner = self.make_runner(mode="normal")
+        self.run_to_completion(runner)
+        rec = self.led_record(runner)
+        self.assertEqual(rec["channel_sets"], [])
+        self.assertEqual(rec["channel_sets_skipped"], [])
+
     def test_no_bus_for_an_led_without_analysis_channels(self):
         s = _sample_rect()
         dim = np.ones((FRAME_H, FRAME_W))

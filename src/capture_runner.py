@@ -54,7 +54,7 @@ the converter that rebuilds an archive from a legacy camtest8 directory.
 
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterator
@@ -288,6 +288,18 @@ class CaptureConfig:
     # Read from capture.exposure_rule when a config is built; the Capture
     # Suite passes RULE_GROUP.
     exposure_rule:  str = field(default_factory=config.capture_exposure_rule)
+    # Strip rule only.  frames_per_set: frames taken at each exposure_us, in
+    # place of protocol.multiple_exposure_count (None: use the config row).
+    # dim_channel_sets: after each LED's Tus frames, give every Bayer layer
+    # that is under 50 % saturated a set of frames of its own at an exposure
+    # that fills it (exposure_rule.channel_exposure; none longer than 1.0 s).
+    # These replace the Bus frames.  Only the Capture Suite sets either.
+    frames_per_set:   "int | None" = None
+    # Text for the `remark` column of this run's exposure_log rows ("" leaves
+    # it empty).  The Capture Suite sets "Capture Suite".  (A run's seed row
+    # is replaced only by a sample's pre-image, so a suite never changes one.)
+    log_remark: str = ""
+    dim_channel_sets: bool = False
     # An existing archive to add this run to, instead of creating one. Set by
     # the measurement run of a sample whose pre-image already opened the file,
     # so both sweeps of one strip land together. None (the default) creates a
@@ -2125,6 +2137,9 @@ class CaptureRunner:
         rows, self._log_rows = self._log_rows, []
         if not rows:
             return
+        if self.config.log_remark:
+            for r in rows:
+                r["remark"] = r.get("remark") or self.config.log_remark
         try:
             with self.prof.time("io.exposure_log"):
                 n = exposure_log_repo.write_rows(rows)
@@ -2208,6 +2223,11 @@ class CaptureRunner:
             padfind.SECTION_PRE if self._is_pre() else padfind.SECTION_POST)
         if self._strip_rule():
             self._rule = exposure_rule.RuleSettings.from_config()
+            if self.config.frames_per_set is not None:
+                # Raises ValueError (naming the row) when under 1.
+                self._rule = replace(
+                    self._rule,
+                    multiple_exposure_count=int(self.config.frames_per_set))
             log.info("strip rule settings: %s", self._rule.to_dict())
 
     def _seed_exposure(self, color: str) -> "tuple[int, str]":
@@ -2350,6 +2370,26 @@ class CaptureRunner:
                 "captured_dt": self._frame_captured_dt,
                 "render_evidence": evidence}
 
+    @staticmethod
+    def _slim(frame: dict) -> dict:
+        """
+        Cut a kept frame down to what storing it needs, to save memory.
+
+        A frame holds its whole RGB picture and Bayer mosaic (about 15 MB),
+        and its layers are views into that mosaic.  Only the LED's first
+        frame needs the picture (the JPEG and capture info); every other one
+        needs just the cropped layers, so those are copied (a few KB) and the
+        rest dropped.  Without this an LED's frames pile up in memory until
+        the LED is done: ~15 of them in a Capture Suite with extra sets.
+
+        Returns:
+            The same dict, with `rgb`, `bayer` and `meta` None and `layers`
+            owning its data.
+        """
+        frame["layers"] = {ch: a.copy() for ch, a in frame["layers"].items()}
+        frame["rgb"] = frame["bayer"] = frame["meta"] = None
+        return frame
+
     def _strip_lit_frames(self, color: str) -> Iterator[Progress]:
         """
         Take one LED's frames by the strip rule.  The LED is already lit and
@@ -2364,7 +2404,11 @@ class CaptureRunner:
         2. Take multiple_exposure_count frames at Tus in all, the kept frame
            being the first.
         3. If an analysis channel has a test-region pixel below the noise
-           floor at Tus, take bus_exposure_count frames at Bus.
+           floor at Tus, take bus_exposure_count frames at Bus.  (When
+           config.dim_channel_sets is on, as in the Capture Suite, this is
+           replaced: each Bayer layer under 50 % saturated at Tus gets
+           multiple_exposure_count frames at the exposure that fills it,
+           unless that is over 1.0 s; role 'channel_<layer>'.)
         4. Count the pixels that are usable at neither (exposure_rule.coverage),
            over the decision layers stored at Tus: one that is not stored
            (red.B under a red LED, always dark) is not counted.
@@ -2416,16 +2460,53 @@ class CaptureRunner:
         frames = [("tus", frame)]
         first = frame
         for _ in range(s.multiple_exposure_count - 1):
-            frames.append(("tus", self._strip_frame(tus_us)))
+            frames.append(("tus", self._slim(self._strip_frame(tus_us))))
             yield self._progress("capture", f"    Tus frame {len(frames)} "
-                                 f"({tus_us} µs)", step="tus")
+                                 f"({tus_us} µs)", step="tus",
+                                 image_index=len(frames),
+                                 image_total=s.multiple_exposure_count)
 
-        bus_us, bus_layer, bus_min = R.bus_exposure(
-            first["stats"], color, first["applied_us"], s)
+        # The Capture Suite's channel sets stand in for Bus.
+        channel_sets: list = []
+        channel_skipped: list = []
+        if self.config.dim_channel_sets:
+            bus_us, bus_layer, bus_min = None, "", float("nan")
+            for ch in first["layers"]:
+                us, wanted = R.channel_exposure(
+                    first["stats"], ch, first["applied_us"], s)
+                at_tus = first["stats"][ch].max_dn
+                if us is None:
+                    if wanted:
+                        channel_skipped.append({
+                            "layer": ch, "max_dn_at_tus": round(at_tus, 2),
+                            "wanted_us": wanted})
+                        yield self._progress(
+                            "capture", f"    {color}.{ch}: would need "
+                                       f"{wanted} µs, over "
+                                       f"{R.CHANNEL_MAX_US} — skipped",
+                            step="channel")
+                    continue
+                kept = []
+                for k in range(1, s.multiple_exposure_count + 1):
+                    f = self._slim(self._strip_frame(us))
+                    frames.append((f"channel_{ch}", f))
+                    kept.append(f)
+                    yield self._progress(
+                        "capture", f"    {color}.{ch} frame {k} ({us} µs)",
+                        step="channel", image_index=k,
+                        image_total=s.multiple_exposure_count)
+                channel_sets.append({
+                    "layer": ch, "max_dn_at_tus": round(at_tus, 2),
+                    "exposure_us": us, "applied_us": kept[0]["applied_us"],
+                    "frames": len(kept),
+                    "max_dn_after": round(kept[0]["stats"][ch].max_dn, 2)})
+        else:
+            bus_us, bus_layer, bus_min = R.bus_exposure(
+                first["stats"], color, first["applied_us"], s)
         bus_first = None
         if bus_us is not None:
             for _ in range(s.bus_exposure_count):
-                f = self._strip_frame(bus_us)
+                f = self._slim(self._strip_frame(bus_us))
                 bus_first = bus_first or f
                 frames.append(("bus", f))
             yield self._progress(
@@ -2454,6 +2535,8 @@ class CaptureRunner:
             "bus_min_dn": None if bus_us is None else round(bus_min, 2),
             "frames_at_tus": s.multiple_exposure_count,
             "frames_at_bus": s.bus_exposure_count if bus_us else 0,
+            "channel_sets": channel_sets,
+            "channel_sets_skipped": channel_skipped,
             "decision_layers": decision,
             "analysis_layers": R.analysis_layers(color, first["layers"], s),
             "test_region": {"pad_source": self._region.pad_source,

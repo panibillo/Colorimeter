@@ -334,7 +334,9 @@ class Pool:
         # Capture page's cap_led1..10, shown but not pressable.
         label("suite_title",      L.MENU_TITLE,        "black",   "white",       18,
               text="Capture\nSuite")
-        label("suite_spread",     L.SUITE_SPREAD,      "black",   "white",       14, align="left")
+        button("suite_lbl_reps",  L.SUITE_LBL_REPS,    "white", "label_coral",   12, text="Reps")
+        field("suite_fld_reps",   L.SUITE_FLD_REPS,    13, "field_blue", align="center")
+        label("suite_spread",     L.SUITE_SPREAD,      "black",   "white",       12, align="left")
         button("suite_lbl_name",  L.SUITE_LBL_NAME,    "white", "label_coral",   12, text="Name")
         field("suite_fld_name",   L.SUITE_FLD_NAME,    13, "field_blue")
         button("suite_lbl_desc",  L.SUITE_LBL_DESC,    "white", "label_coral",   12, text="Desc")
