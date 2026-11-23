@@ -3524,8 +3524,8 @@ ABOUT_3K = {
 # DECISIONS (Bill, 2026-11-22): work with four colors V, Y, O, B plus an
 # even darkening; brown reference C1071, not C1055; C1068 (strip C1066
 # exposed again, 100 ug/L in all) is read from C1068.h5, whose pre-image
-# is C1066's (all 187 pre-image datasets identical); C1070 is left out (no
-# treatments row).  captures/C1054.h5 was again the abandoned partial try
+# is C1066's (all 187 pre-image datasets identical); C1070 is left out
+# (EXCLUDE_3L).  captures/C1054.h5 was again the abandoned partial try
 # and was replaced by the full capture (C1054-a.h5) on 2026-11-22.
 # STOP RULE: the colors are determined if every strip is a mix of them
 # with no negative amount and a leftover near the replicate agreement
@@ -3547,11 +3547,12 @@ ABOUT_3K = {
 #: First sample of the 3l set.
 FIRST_3L = "C1052"
 #: Samples never used, with the reason.  C1070 (Bill, 2026-11-22: "don't
-#: use C1070"): its pre-image shows the empty holder, and its post-image is
-#: identical, all 164 layers, to C1068.h5's, so it is the same measurement
-#: as C1068 (strip C1066 exposed a second time).
+#: use C1070"; its file is now C1070_original.h5): its pre-image shows the
+#: empty holder, and its post-image is identical, all 164 layers, to
+#: C1068.h5's, so it is the same measurement as C1068 (strip C1066 exposed
+#: a second time).
 EXCLUDE_3L = {"C1070": "same post-image as C1068; pre-image of an empty "
-                       "holder"}
+                       "holder; no use (Bill)"}
 
 
 def treated_since_3l(first=FIRST_3L, exclude=EXCLUDE_3L):
@@ -4109,8 +4110,8 @@ def show_3l(res, savefig=True):
 
 NOTE_3L = """\
 color_3l_*.png -- step 3l, C1052-C1071 (made by color_study.py, study_3l,
-show_3l).  19 strips: C1052-C1069 and C1071; C1070 left out (no treatments
-row); C1068 is strip C1066 exposed a second time (100 ug/L in all) and is
+show_3l).  19 strips: C1052-C1069 and C1071; C1070 left out (a second
+copy of C1068's post-image; Bill: no use); C1068 is strip C1066 exposed a second time (100 ug/L in all) and is
 divided by C1066's pre-image.  standard_conc from the treatments table.
 Cassette H1 = C1052-C1058, H2 = C1059 on (treatments.test_equip).
 

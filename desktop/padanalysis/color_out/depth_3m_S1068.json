@@ -1,12 +1,12 @@
 {
  "about": {
-  "what": "Step 3m steps 1-2: S1070 shaved from C1068; depth_study.py",
+  "what": "Step 3m steps 1-2: S1068 shaved from C1068; depth_study.py",
   "A": "-log10(R / dry-pad R); bigger = darker",
   "G": "mean of the Gb and Gr layers' R",
   "surface": "median A over the original's post-image interior (vs its own pre-image)",
   "shaved": "median, 5th, 95th percentile of A over the shaved interior (vs the pre-image model)",
   "pale": "median A of the palest 5% of the shaved interior (mean A over channels)",
-  "pale_vs_bare": "-log10(R pale spots / R bare strip below the pad, same photo), A",
+  "pale_vs_bare": "-log10(R pale spots / R bare strip below the pad, same photo), A; NaN where the bare-strip region was not found (S1068)",
   "drypad_vs_bare": "-log10(R dry pad / R bare strip) in the original's pre-image, A",
   "texture": "rms of the pre-image minus its model over the interior, A"
  },
@@ -182,7 +182,7 @@
     ],
     "pale": 0.15920787686540028,
     "pale_vs_bare": NaN,
-    "drypad_vs_bare": 0.013916564811642112
+    "drypad_vs_bare": 0.013671781926476927
    },
    "violet.G": {
     "surface": 0.77763004103015,

@@ -18,8 +18,9 @@ reference colors (Y C1052, O C1054/C1067, B C1071) or is shown to differ
 from all of them by more than replicate strips differ.
 
 THE SAMPLES.  Bill shaved three exposed pads (2026-11-22): S1060 from
-C1060 (80 ug/L), S1064 from C1064 (40 ug/L), S1070 from C1070 (100 ug/L;
-the same strip as C1068, see FILES_3M).
+C1060 (80 ug/L), S1064 from C1064 (40 ug/L), S1068 from C1068 (100 ug/L
+in all: strip C1066 exposed a second time; C1068.h5 holds C1066's
+pre-image).  S1068 was first saved as S1070 (renamed by Bill 2026-11-22).
 The shaving is uneven: some of the original thickness remains, and the cut
 runs gradually down to the back, so each shaved pad shows a range of
 depths.  There is no pre-image of the shaved pad with the same fiber
@@ -71,14 +72,9 @@ import color_study as cst
 import shading_review as sr
 import white_study as ws
 
-#: Shaved pad -> the file holding the strip it was cut from (Bill,
-#: 2026-11-22).  S1070 was cut from C1070, but C1070.h5's pre-image shows
-#: the empty holder (no strip), and its post-image is identical, all 164
-#: layers, to C1068.h5's post-image; C1068.h5's pre-image is C1066's (strip
-#: C1066 exposed a second time, 100 ug/L in all).  So S1070 is read against
-#: C1068.h5: the same post-image, and the strip's real pre-image.
-#: C1070.h5 itself is never used (Bill, 2026-11-22).
-FILES_3M = {"S1064": "C1064", "S1060": "C1060", "S1070": "C1068"}
+#: Shaved pad -> the strip it was cut from (Bill, 2026-11-22).  S1068 was
+#: first saved as S1070; C1070 (now C1070_original.h5) is not used.
+FILES_3M = {"S1064": "C1064", "S1060": "C1060", "S1068": "C1068"}
 #: Camera layers.  "G" is the mean of the Gb and Gr layers' R.
 LAYERS_3M = ("B", "G", "R")
 #: LEDs, shortest wavelength first (white has no pre-image).
@@ -710,8 +706,7 @@ surface effects).  Channels are weighted by 1 / (dry-pad texture)^2.
 A = -log10(R / dry-pad R): bigger = darker.  Shaved pads are divided by a
 smooth model of the original strip's pre-image; surfaces by their own
 pre-image lined up (as step 3l).  G = mean of the Gb and Gr layers.
-S1070 was cut from the strip whose post-image is in C1068.h5 (= C1070.h5's
-post-image; C1070.h5's pre-image shows an empty holder).
+C1068 is strip C1066 exposed a second time; its pre-image is C1066's.
 """
 
 NOTE_AMOUNTS = """\
@@ -757,7 +752,7 @@ def run():
         maps[shaved] = maps_3m(shaved, orig, keep)
     for shaved, orig in FILES_3M.items():
         m = maps[shaved]
-        if 0:   # step 2 and figure (a)  (DONE 2026-11-22)
+        if 1:   # step 2 and figure (a)
             off = offset_3m(m)
             summarize_3m(shaved, orig, dropped[shaved], m, off)
             _save(f"depth_3m_{shaved}", dict(
@@ -774,7 +769,7 @@ def run():
                          "shaved interior (mean A over channels)",
                     pale_vs_bare="-log10(R pale spots / R bare strip below "
                                  "the pad, same photo), A; NaN where the "
-                                 "bare-strip region was not found (S1070)",
+                                 "bare-strip region was not found (S1068)",
                     drypad_vs_bare="-log10(R dry pad / R bare strip) in the "
                                    "original's pre-image, A",
                     texture="rms of the pre-image minus its model over the "

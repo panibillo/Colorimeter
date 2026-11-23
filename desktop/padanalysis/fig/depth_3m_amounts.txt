@@ -17,5 +17,4 @@ surface effects).  Channels are weighted by 1 / (dry-pad texture)^2.
 A = -log10(R / dry-pad R): bigger = darker.  Shaved pads are divided by a
 smooth model of the original strip's pre-image; surfaces by their own
 pre-image lined up (as step 3l).  G = mean of the Gb and Gr layers.
-S1070 was cut from the strip whose post-image is in C1068.h5 (= C1070.h5's
-post-image; C1070.h5's pre-image shows an empty holder).
+C1068 is strip C1066 exposed a second time; its pre-image is C1066's.

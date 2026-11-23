@@ -1,12 +1,12 @@
-depth_3m_maps_S1070.png  (depth_study.py, show_maps_3m; step 3m (a))
+depth_3m_maps_S1068.png  (depth_study.py, show_maps_3m; step 3m (a))
 
-S1070 is the pad of C1068, shaved by hand after its post-image was
+S1068 is the pad of C1068, shaved by hand after its post-image was
 taken: some of the original thickness remains, and the cut runs unevenly
 down to the back.  The question: is the interior a different color from
 the surface?
 
 Top row: the camera's own color photos (not a measurement), C1068's
-post-image and S1070, cropped around the pad.
+post-image and S1068, cropped around the pad.
 
 Then one row per channel (LED.layer; G = mean of the two green layers Gb
 and Gr):
