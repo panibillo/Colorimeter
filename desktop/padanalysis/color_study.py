@@ -3529,7 +3529,8 @@ ABOUT_3K = {
 # and was replaced by the full capture (C1054-a.h5) on 2026-11-22.
 # STOP RULE: the colors are determined if every strip is a mix of them
 # with no negative amount and a leftover near the replicate agreement
-# (C1062 vs C1063, 1.5 mA), and no color needs a negative A anywhere.
+# (C1062 vs C1063, 1.5 mA with 21 channels, 1.7 mA with 28), and no color
+# needs a negative A anywhere.
 #
 # PARTS
 #   lists      each strip's mean A per channel over its interior.
@@ -3602,8 +3603,8 @@ TOL_A_3L = 0.004
 #: its own strip's leftover implies (`fits_3l`, 'err').
 TOL_K_3L = 2.0
 #: Smallest error a strip list is given, A rms: the two 4 ug/L strips
-#: C1062 and C1063 differ in shape by 1.5 mA, so one strip is off by about
-#: 1.5 / sqrt(2) = 1 mA.  Used where a strip's own leftover is smaller (a
+#: C1062 and C1063 differ in shape by 1.5-1.7 mA, so one strip is off by about
+#: 1.6 / sqrt(2) = 1 mA.  Used where a strip's own leftover is smaller (a
 #: reference strip fits itself exactly).
 FLOOR_3L = 0.001
 #: Groups of standard_conc (ug/L, inclusive) for the list figure.
@@ -3646,8 +3647,8 @@ def lists_3l(files=None):
     pixels, and the per-pixel noise (`neighbor_noise`).
 
     Returns:
-        dict: channels (names); dropped (channel names left out, reasons in
-        `white_channels_3f`); noise_A (per-pixel noise per channel, A);
+        dict: channels (names); dropped (channel names left out);
+        dropped_why (name -> first 3 reasons, `white_channels_3f`); noise_A (per-pixel noise per channel, A);
         n_pairs; strips (sample -> conc, cassette, day, n pixels, mean and
         std of A per channel); '_C' noise covariance (A^2) and '_keep'
         channels as (led, layer), for the other 3l functions.
@@ -3662,7 +3663,9 @@ def lists_3l(files=None):
         strips[s] = dict(info[s], n=int(len(x)), mean=x.mean(0).tolist(),
                          std=x.std(0).tolist())
     return dict(channels=[a1.cell_name(c) for c in keep],
-                dropped=sorted(dropped), noise_A=np.sqrt(np.diag(C)).tolist(),
+                dropped=sorted(dropped),
+                dropped_why={k: v[:3] for k, v in sorted(dropped.items())},
+                noise_A=np.sqrt(np.diag(C)).tolist(),
                 n_pairs=npairs, strips=strips, _C=C, _keep=keep)
 
 
@@ -3962,6 +3965,18 @@ def summarize_3l(res):
                      if len(step["kept"]) <= 6 else ""))
 
 
+def _rep_4ug(res):
+    """Shape difference of the two 4 ug/L strips, C1062 vs C1063.
+
+    Args:
+        res: `study_3l` result.
+    Returns:
+        float: the replicate leftover (rms over channels, A).
+    """
+    return next(r["leftover"] for r in res["replicates"]
+                if (r["a"], r["b"]) == ("C1062", "C1063"))
+
+
 def show_3l(res, savefig=True):
     """
     Step 3l figures (each with NOTE_3L beside it as .txt):
@@ -4036,7 +4051,9 @@ def show_3l(res, savefig=True):
                     mfc="none" if k else None, label=lab_)
     axs[4].set_ylabel("even\ndarkening, A")
     axs[5].set_ylabel("leftover, mA\n(rms over\nchannels)")
-    axs[5].axhline(1.5, color="gray", ls=":", label="C1062 vs C1063, 1.5 mA")
+    rep = 1000 * _rep_4ug(res)
+    axs[5].axhline(rep, color="gray", ls=":",
+                   label=f"C1062 vs C1063, {rep:.1f} mA")
     axs[0].legend(fontsize=7)
     axs[5].legend(fontsize=7)
     for ax in axs:
@@ -4045,7 +4062,8 @@ def show_3l(res, savefig=True):
     axs[5].set_xticks(xs)
     axs[5].set_xticklabels([f"{s}\n{st[s]['conc']:g}\n{st[s]['cassette']}"
                             for s in dyed], fontsize=7)
-    fig.suptitle("Step 3l: each strip (interior mean, all 21 channels) as an "
+    fig.suptitle(f"Step 3l: each strip (interior mean, all "
+                 f"{len(res['lists']['channels'])} channels) as an "
                  "even darkening + V + Y + O + B\ncircles O = C1054, open "
                  "squares O = C1067; bars = 2 x error from the strip's own "
                  "leftover", fontsize=9)
@@ -4076,7 +4094,9 @@ def show_3l(res, savefig=True):
         for name, f in saved:
             out = FIG / f"{name}.png"
             f.savefig(out, dpi=100)
-            out.with_suffix(".txt").write_text(NOTE_3L)
+            out.with_suffix(".txt").write_text(NOTE_3L.format(
+                n=len(res["lists"]["channels"]), rep=1000 * _rep_4ug(res),
+                dropped=", ".join(res["lists"]["dropped"]) or "none"))
             print(f"fig saved to {out}")
 
 
@@ -4090,8 +4110,10 @@ Cassette H1 = C1052-C1058, H2 = C1059 on (treatments.test_equip).
 A (absorbance) = -log10(post-image / the strip's pre-image lined up), per
 pixel and channel, averaged over the pad interior (8 or more layer px from
 every edge).  Bigger = darker, more dye; 0 = unchanged.  mA = 0.001 A.
-A channel is one LED with one camera layer, e.g. cyan.Gr.  21 channels;
-red_orange.R and red.R are left out (clipped or one photo in some strips).
+A channel is one LED with one camera layer, e.g. cyan.Gr.  {n} channels.
+Left out: {dropped} (too weak, below 25 DN, clipped, or one photo in some
+strip; reasons in color_out/ideal_colors_3l.json).  Flat fields: the gray011
+models (in force 2026-11-22; analysis_1.CHAIN "+ff_gray011").
 
 Colors: V = mean of C1062 and C1063 (4 ug/L; violet and royal_blue only),
 Y = C1052 (12.8), O = C1054 (40) or C1067 (80), B = C1071 (320).  Each is
@@ -4109,17 +4131,17 @@ color_3l_lists.png
 color_3l_amounts.png
   x: strips in order of standard_conc (ug/L and cassette under the name).
   Top four panels: the amount of V, Y, O, B in each strip, from a fit of
-     its 21 channels as even darkening + V + Y + O + B, weighted by
+     its {n} channels as even darkening + V + Y + O + B, weighted by
      1 / per-pixel noise variance.  Circles: O = C1054; open squares: O =
      C1067.  Error bars: 2 x the error the strip's own leftover implies
      (a leftover of at least 1 mA is assumed: the C1062 vs C1063 shape
-     difference, 1.5 mA, shared between the two strips).
+     difference, {rep:.1f} mA, shared between the two strips).
      An amount below 0 beyond its bar means the strip is not a mix of these
      colors.
   Fifth: the even darkening, A.
-  Bottom: leftover = rms over the 21 channels of (measured - fitted A), mA.
+  Bottom: leftover = rms over the {n} channels of (measured - fitted A), mA.
      Dotted line: how far the two 4 ug/L strips C1062 and C1063 differ in
-     shape (1.5 mA), the best agreement two strips have shown.
+     shape ({rep:.1f} mA), the best agreement two strips have shown.
 
 color_3l_channels.png
   x: number of LEDs kept, all 9 at the left.  At each step the LED whose
