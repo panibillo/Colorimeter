@@ -1,0 +1,13 @@
+grayfield_fit_maps.png  (grayfield_study.show_fits)
+
+One row per example channel (LED.layer) of capture gray011 (gray paper in place
+of the cassette).  Left: the mean of the photos used (the brightest set of
+at least 4 repeats with no clipped pixel), dark-corrected, in DN = raw
+counts minus 64; brighter = more light.  Middle: the polynomial fitted to
+it, same gray scale.  The cyan line outlines the pixels fitted: the gray
+paper in the middle and the two gray chips at the sides; the darker slot
+edges and the black above the stage are left out.  Right: (photo - fit) /
+fit in percent over the fitted pixels; red = photo brighter than the fit,
+blue = darker.  Paper texture shows as speckle; a smooth pattern would mean
+the polynomial misses part of the light's shape.  Axes: layer pixels of the
+bound crop (1 layer px = 2 x 2 camera px), row 0 at the top.

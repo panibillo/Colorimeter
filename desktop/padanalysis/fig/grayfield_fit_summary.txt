@@ -1,0 +1,14 @@
+grayfield_fit_summary.png  (grayfield_study.show_fits)
+
+One column per channel (LED.layer) of capture gray011, three stacked panels.
+Top: hold-out error.  The fit is redone with one region left out (gray1,
+gray2, or the sample ROI grown 20 % on each side) and asked to predict that
+region's mean brightness: (predicted / measured - 1) in percent.  Near 0 =
+the shape carries across the gap.  Middle: mean of (photo - fit) / fit, %,
+over the paper and over the chips; if the paper and the chips do not have
+the same reflectance, the two separate here.  Bottom: q = sample-ROI
+brightness divided by the straight-line blend of the two chips at the
+sample's position.  1.0 = light falls in a straight line from chip to chip;
+above 1 = the sample is brighter than that line.  Circles: measured in
+gray011's photos; crosses: the new fit; open diamonds: the model now in
+force (fitted 2026-10-28 on gray cards), evaluated on the same grid.

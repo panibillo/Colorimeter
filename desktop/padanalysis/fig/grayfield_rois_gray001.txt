@@ -1,0 +1,17 @@
+grayfield_rois_gray001.png  (grayfield_study.show_rois)
+
+What it shows: the white-LED photo of capture gray001 (12000 us exposure_us),
+where the cassette was replaced by a piece of gray paper matching the
+gray chips.  It is a color picture for looking only: the camera's red
+layer, the mean of its two green layers, and its blue layer, each
+dark-corrected and scaled so its brightest 0.5 % of pixels are white.
+Nothing is measured from this picture.
+
+Axes: columns and rows in Bayer-layer pixels of the bound crop (one layer
+pixel = 2 x 2 camera pixels).  Row 0 is the top of the crop.
+
+Left: the three ROIs as stored in the capture: gray1 (blue), gray2
+(orange), sample (red), each 34 x 34 layer px (68 x 68 camera px).
+Right: close-up of the sample ROI (solid), and the same ROI with each side
+moved out by 10 % (dashed) and 20 % (dotted) of its width or height, so
+its width grows by 20 % and 40 %.  Brighter = more light back.
