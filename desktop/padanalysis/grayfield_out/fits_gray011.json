@@ -1,5 +1,5 @@
 {
- "about": "grayfield_study step 2 (fits_gray): flat-field fits from captures/gray011.h5\n(gray paper in place of the cassette, 4 repeats per exposure).  NOT in force.\nPer channel (LED.layer): exposure_us = the exposure the camera applied for\nthe photos used (the brightest set of >= 4 photos with no clipped pixel);\nphotos = how many were averaged; median_dn = their median signal over the\nbound, DN (raw counts minus the dark level 64; bigger = brighter).\ndegree = (deg_y, deg_x); terms = (power of y, power of x) for each coef;\ncoordinates run -1..1 over the layer grid `domain` (rows, cols) of the\ncapture's own bound (stream x, y, w, h = `bound`); coef in DN; norm_mean =\nthe fit's mean over the grid (divide by it for a unit-mean shape).\nmask_px / kept = pixels fitted (paper and chips, dark slot edges left out) /\nkept after dropping outliers.  rms_pct = rms of (data - fit)/fit over kept\npixels, %.  hold_pct = with each region left out of the fit, (predicted\nmean / measured mean - 1) in that region, %: gray1, gray2, and the sample\nROI grown 20 % on each side.  by_degree = rms and worst hold-out error for\nevery degree tried.  resid_pct = mean of (data - fit)/fit over gray1, gray2,\nsample, the paper and the chips, % (a step between paper and chips shows\nhere).  q = sample mean / ((1 - t) gray1 mean + t gray2 mean), t = the\nsample's position between the chips' centers: 1.0 = light falls in a\nstraight line from chip to chip; q_measured from the photos, q_new from the\nnew fit, q_in_force from the model now in `layermodels` on the same grid.\n",
+ "about": "grayfield_study step 2 (fits_gray): flat-field fits from captures/gray011.h5\n(gray paper in place of the cassette, 4 repeats per exposure).  NOT in force.\nPer channel (LED.layer): exposure_us = the exposure the camera applied for\nthe photos used (the brightest set of >= 4 photos with no clipped pixel);\nphotos = how many were averaged; median_dn = their median signal over the\nbound, DN (raw counts minus the dark level 64; bigger = brighter).\ndegree = (deg_y, deg_x); terms = (power of y, power of x) for each coef;\ncoordinates run -1..1 over the layer grid `domain` (rows, cols) of the\ncapture's own bound (stream x, y, w, h = `bound`); coef in DN; norm_mean =\nthe fit's mean over the grid (divide by it for a unit-mean shape).\nmask_px / kept = pixels fitted (paper and chips, dark slot edges left out) /\nkept after dropping outliers.  rms_pct = rms of (data - fit)/fit over kept\npixels, %.  hold_pct = with each region left out of the fit, (predicted\nmean / measured mean - 1) in that region, %: gray1, gray2, and the sample\nROI grown 20 % on each side.  by_degree = rms and worst hold-out error for\nevery degree tried.  resid_pct = mean of (data - fit)/fit over gray1, gray2,\nsample, the paper and the chips, % (a step between paper and chips shows\nhere).  q = sample mean / ((1 - t) gray1 mean + t gray2 mean), t = the\nsample's position between the chips' centers: 1.0 = light falls in a\nstraight line from chip to chip; q_measured from the photos, q_new from the\nnew fit, q_october from the October model ('bound_union_a', fitted\n2026-10-28 on gray cards ZP1001-5) on the same grid.  had_model = that\nchannel had an October model.  anchor_form, w1, w2 = the chip weights\n(flatfield_pool.make_anchors); anchor_err_pct = each form's error at the\nsample (%) with the sample +20 % left out of the fit; p10, p90 = 10th / 90th\npercentile of the photos' signal over the three ROIs together, DN;\nblack_dn = dark level subtracted, DN.  Put in force 2026-11-22 (step 3).\n",
  "rows": {
   "file": "gray011",
   "bound": [
@@ -93,8 +93,18 @@
     },
     "q_measured": 1.0283770610398995,
     "q_new": 1.035068491593915,
-    "q_in_force": null,
-    "in_force": false
+    "q_october": null,
+    "had_model": false,
+    "anchor_form": "1anchor",
+    "w1": 0.5184229472602396,
+    "w2": 0.5166313147933427,
+    "anchor_err_pct": {
+     "1anchor": 0.7225426479644526,
+     "2anchor": 0.7247268852098143
+    },
+    "p10": 25.75,
+    "p90": 28.75,
+    "black_dn": 64.0
    },
    {
     "led": "amber",
@@ -199,8 +209,18 @@
     },
     "q_measured": 1.0401733641013091,
     "q_new": 1.0454690476884783,
-    "q_in_force": 1.0372085054361646,
-    "in_force": true
+    "q_october": 1.0372085054361646,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.523095066067558,
+    "w2": 0.5223689673773848,
+    "anchor_err_pct": {
+     "1anchor": 0.6326922292906101,
+     "2anchor": 0.6329007057491509
+    },
+    "p10": 558.004,
+    "p90": 617.504,
+    "black_dn": 63.996
    },
    {
     "led": "amber",
@@ -285,8 +305,18 @@
     },
     "q_measured": 1.0422080172623611,
     "q_new": 1.046299377115344,
-    "q_in_force": 1.0370566775246512,
-    "in_force": true
+    "q_october": 1.0370566775246512,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.5241289646996228,
+    "w2": 0.5221544216335098,
+    "anchor_err_pct": {
+     "1anchor": 0.36762066440414465,
+     "2anchor": 0.36877051407753214
+    },
+    "p10": 555.988,
+    "p90": 616.988,
+    "black_dn": 64.012
    },
    {
     "led": "amber",
@@ -376,8 +406,18 @@
     },
     "q_measured": 1.0449623105034702,
     "q_new": 1.0494681624533084,
-    "q_in_force": 1.038308108925896,
-    "in_force": true
+    "q_october": 1.038308108925896,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.5262494427917949,
+    "w2": 0.5231908069002155,
+    "anchor_err_pct": {
+     "1anchor": 0.47076621803721075,
+     "2anchor": 0.4729274126269001
+    },
+    "p10": 647.1669999999999,
+    "p90": 719.492,
+    "black_dn": 64.008
    },
    {
     "led": "blue",
@@ -462,8 +502,18 @@
     },
     "q_measured": 0.9984998945950184,
     "q_new": 1.0046726659288274,
-    "q_in_force": 1.0276859644136573,
-    "in_force": true
+    "q_october": 1.0276859644136573,
+    "had_model": true,
+    "anchor_form": "2anchor",
+    "w1": 0.49837480782458643,
+    "w2": 0.5063006864925682,
+    "anchor_err_pct": {
+     "1anchor": 0.7557998814117672,
+     "2anchor": 0.7557122972157604
+    },
+    "p10": 636.25,
+    "p90": 695.825,
+    "black_dn": 64.0
    },
    {
     "led": "blue",
@@ -548,8 +598,18 @@
     },
     "q_measured": 1.0007288784759898,
     "q_new": 1.0079711950580144,
-    "q_in_force": 1.0278969237659243,
-    "in_force": true
+    "q_october": 1.0278969237659243,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.509296920175767,
+    "w2": 0.49849128760714234,
+    "anchor_err_pct": {
+     "1anchor": 0.9070376501342237,
+     "2anchor": 0.9083277704266646
+    },
+    "p10": 638.754,
+    "p90": 702.004,
+    "black_dn": 63.996
    },
    {
     "led": "blue",
@@ -639,8 +699,18 @@
     },
     "q_measured": 1.0010975172161338,
     "q_new": 1.0088085813465208,
-    "q_in_force": 1.0290104980408663,
-    "in_force": true
+    "q_october": 1.0290104980408663,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.5096692492955993,
+    "w2": 0.49895907065681777,
+    "anchor_err_pct": {
+     "1anchor": 1.0698614693009034,
+     "2anchor": 1.0732122654850018
+    },
+    "p10": 639.663,
+    "p90": 701.8130000000001,
+    "black_dn": 64.012
    },
    {
     "led": "blue",
@@ -725,8 +795,18 @@
     },
     "q_measured": 1.0033842903578163,
     "q_new": 1.011157233293139,
-    "q_in_force": null,
-    "in_force": false
+    "q_october": null,
+    "had_model": false,
+    "anchor_form": "1anchor",
+    "w1": 0.5091546322069087,
+    "w2": 0.5019055980540396,
+    "anchor_err_pct": {
+     "1anchor": 0.9362359542131049,
+     "2anchor": 0.9373061303278307
+    },
+    "p10": 620.492,
+    "p90": 674.817,
+    "black_dn": 64.008
    },
    {
     "led": "cyan",
@@ -811,8 +891,18 @@
     },
     "q_measured": 1.004934723859907,
     "q_new": 1.0110529545101232,
-    "q_in_force": 1.0345074421593081,
-    "in_force": true
+    "q_october": 1.0345074421593081,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.5065356850484918,
+    "w2": 0.504500531912748,
+    "anchor_err_pct": {
+     "1anchor": 0.739434411527462,
+     "2anchor": 0.7394361259865923
+    },
+    "p10": 639.0,
+    "p90": 689.0,
+    "black_dn": 64.0
    },
    {
     "led": "cyan",
@@ -897,8 +987,18 @@
     },
     "q_measured": 0.9996162033356734,
     "q_new": 1.0076885071521846,
-    "q_in_force": 1.0289447526135425,
-    "in_force": true
+    "q_october": 1.0289447526135425,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.5049243128920055,
+    "w2": 0.5027459547161678,
+    "anchor_err_pct": {
+     "1anchor": 1.0103154875242604,
+     "2anchor": 1.0105972640431782
+    },
+    "p10": 656.254,
+    "p90": 713.504,
+    "black_dn": 63.996
    },
    {
     "led": "cyan",
@@ -983,8 +1083,18 @@
     },
     "q_measured": 1.0001001205173523,
     "q_new": 1.00763571810057,
-    "q_in_force": 1.0294137118777833,
-    "in_force": true
+    "q_october": 1.0294137118777833,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.5049060231065061,
+    "w2": 0.5027112823420452,
+    "anchor_err_pct": {
+     "1anchor": 0.9077070363589401,
+     "2anchor": 0.9089334411609196
+    },
+    "p10": 655.738,
+    "p90": 714.5630000000001,
+    "black_dn": 64.012
    },
    {
     "led": "cyan",
@@ -1069,8 +1179,18 @@
     },
     "q_measured": 1.0024595520417234,
     "q_new": 1.0104549393773519,
-    "q_in_force": null,
-    "in_force": false
+    "q_october": null,
+    "had_model": false,
+    "anchor_form": "1anchor",
+    "w1": 0.5063234592891817,
+    "w2": 0.5041129136979629,
+    "anchor_err_pct": {
+     "1anchor": 0.9797443925915195,
+     "2anchor": 0.9801156160270663
+    },
+    "p10": 640.492,
+    "p90": 691.242,
+    "black_dn": 64.008
    },
    {
     "led": "green",
@@ -1160,8 +1280,18 @@
     },
     "q_measured": 1.0059451842853084,
     "q_new": 1.0136739155518155,
-    "q_in_force": 1.0356006754429787,
-    "in_force": true
+    "q_october": 1.0356006754429787,
+    "had_model": true,
+    "anchor_form": "2anchor",
+    "w1": 0.5012510752650137,
+    "w2": 0.5124465203247738,
+    "anchor_err_pct": {
+     "1anchor": 1.0720225550241436,
+     "2anchor": 1.071963001477183
+    },
+    "p10": 634.0,
+    "p90": 685.0,
+    "black_dn": 64.0
    },
    {
     "led": "green",
@@ -1246,8 +1376,18 @@
     },
     "q_measured": 0.9984602307456479,
     "q_new": 1.0073280137028877,
-    "q_in_force": 1.0269375133300263,
-    "in_force": true
+    "q_october": 1.0269375133300263,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.5058034194696132,
+    "w2": 0.5014791703956524,
+    "anchor_err_pct": {
+     "1anchor": 1.0813592260580318,
+     "2anchor": 1.0821225688232072
+    },
+    "p10": 613.504,
+    "p90": 666.754,
+    "black_dn": 63.996
    },
    {
     "led": "green",
@@ -1337,8 +1477,18 @@
     },
     "q_measured": 0.9993400016264229,
     "q_new": 1.0078109640440396,
-    "q_in_force": 1.0274267943451727,
-    "in_force": true
+    "q_october": 1.0274267943451727,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.5059787135615021,
+    "w2": 0.5017888050613302,
+    "anchor_err_pct": {
+     "1anchor": 1.161170390630284,
+     "2anchor": 1.162964299872704
+    },
+    "p10": 613.738,
+    "p90": 668.238,
+    "black_dn": 64.012
    },
    {
     "led": "green",
@@ -1428,8 +1578,18 @@
     },
     "q_measured": 1.0079635826983973,
     "q_new": 1.015513945534565,
-    "q_in_force": null,
-    "in_force": false
+    "q_october": null,
+    "had_model": false,
+    "anchor_form": "1anchor",
+    "w1": 0.5100131774107082,
+    "w2": 0.5054519481823462,
+    "anchor_err_pct": {
+     "1anchor": 1.0083969571245355,
+     "2anchor": 1.0092230457242612
+    },
+    "p10": 648.6669999999999,
+    "p90": 699.992,
+    "black_dn": 64.008
    },
    {
     "led": "photo_red",
@@ -1539,8 +1699,18 @@
     },
     "q_measured": 1.0430192563481637,
     "q_new": 1.0511701903998556,
-    "q_in_force": null,
-    "in_force": false
+    "q_october": null,
+    "had_model": false,
+    "anchor_form": "1anchor",
+    "w1": 0.5315728054819034,
+    "w2": 0.5193801861764927,
+    "anchor_err_pct": {
+     "1anchor": 1.0556272370581876,
+     "2anchor": 1.0580471787425827
+    },
+    "p10": 180.57142857142858,
+    "p90": 200.42857142857142,
+    "black_dn": 64.0
    },
    {
     "led": "photo_red",
@@ -1650,8 +1820,18 @@
     },
     "q_measured": 1.0422697177697486,
     "q_new": 1.0516164665589345,
-    "q_in_force": 1.054318413178564,
-    "in_force": true
+    "q_october": 1.054318413178564,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.5297715614114055,
+    "w2": 0.5217335289682632,
+    "anchor_err_pct": {
+     "1anchor": 1.2093575187261951,
+     "2anchor": 1.210895013262303
+    },
+    "p10": 649.8611428571429,
+    "p90": 726.6182857142858,
+    "black_dn": 63.996
    },
    {
     "led": "photo_red",
@@ -1741,8 +1921,18 @@
     },
     "q_measured": 1.0278692313623554,
     "q_new": 1.0378863823330184,
-    "q_in_force": 1.0412156409749418,
-    "in_force": true
+    "q_october": 1.0412156409749418,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.5223541697727698,
+    "w2": 0.5154432628401778,
+    "anchor_err_pct": {
+     "1anchor": 1.2666650788335065,
+     "2anchor": 1.270033658911296
+    },
+    "p10": 648.9451428571431,
+    "p90": 720.8451428571431,
+    "black_dn": 64.012
    },
    {
     "led": "photo_red",
@@ -1832,8 +2022,18 @@
     },
     "q_measured": 1.0346838784314472,
     "q_new": 1.0439614489743199,
-    "q_in_force": 1.0454760868433737,
-    "in_force": true
+    "q_october": 1.0454760868433737,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.5262809399099161,
+    "w2": 0.5175533210159746,
+    "anchor_err_pct": {
+     "1anchor": 1.180013133364688,
+     "2anchor": 1.184356252911356
+    },
+    "p10": 680.742,
+    "p90": 745.992,
+    "black_dn": 64.008
    },
    {
     "led": "red",
@@ -1918,8 +2118,18 @@
     },
     "q_measured": 1.0437634853473305,
     "q_new": 1.0492135484774416,
-    "q_in_force": null,
-    "in_force": false
+    "q_october": null,
+    "had_model": false,
+    "anchor_form": "1anchor",
+    "w1": 0.531825197840843,
+    "w2": 0.517089793926174,
+    "anchor_err_pct": {
+     "1anchor": 0.4621028082001599,
+     "2anchor": 0.4687130510373505
+    },
+    "p10": 613.0,
+    "p90": 674.5,
+    "black_dn": 64.0
    },
    {
     "led": "red",
@@ -2024,8 +2234,18 @@
     },
     "q_measured": 1.0481295822429977,
     "q_new": 1.0553442009536775,
-    "q_in_force": 1.0462134365532285,
-    "in_force": true
+    "q_october": 1.0462134365532285,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.5315980859146638,
+    "w2": 0.5236365920627996,
+    "anchor_err_pct": {
+     "1anchor": 0.8485145254408133,
+     "2anchor": 0.8488167724666429
+    },
+    "p10": 640.004,
+    "p90": 718.254,
+    "black_dn": 63.996
    },
    {
     "led": "red",
@@ -2115,8 +2335,18 @@
     },
     "q_measured": 1.041049782316019,
     "q_new": 1.0480601840931052,
-    "q_in_force": 1.0386587038129835,
-    "in_force": true
+    "q_october": 1.0386587038129835,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.5280275554052019,
+    "w2": 0.5199195306123661,
+    "anchor_err_pct": {
+     "1anchor": 0.7372764310696667,
+     "2anchor": 0.7406220126290108
+    },
+    "p10": 634.988,
+    "p90": 712.738,
+    "black_dn": 64.012
    },
    {
     "led": "red",
@@ -2201,8 +2431,18 @@
     },
     "q_measured": 1.0417351132725055,
     "q_new": 1.047801099043737,
-    "q_in_force": 1.037547840897563,
-    "in_force": true
+    "q_october": 1.037547840897563,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.5287534715734569,
+    "w2": 0.5188935809200694,
+    "anchor_err_pct": {
+     "1anchor": 0.5977159133928822,
+     "2anchor": 0.6013660597226744
+    },
+    "p10": 666.742,
+    "p90": 736.992,
+    "black_dn": 64.008
    },
    {
     "led": "red_orange",
@@ -2287,8 +2527,18 @@
     },
     "q_measured": 1.042923650977516,
     "q_new": 1.0475297911397439,
-    "q_in_force": null,
-    "in_force": false
+    "q_october": null,
+    "had_model": false,
+    "anchor_form": "1anchor",
+    "w1": 0.5254916362610128,
+    "w2": 0.5220048912502541,
+    "anchor_err_pct": {
+     "1anchor": 0.4126710817587975,
+     "2anchor": 0.41491974116121266
+    },
+    "p10": 62.0,
+    "p90": 68.85714285714286,
+    "black_dn": 64.0
    },
    {
     "led": "red_orange",
@@ -2393,8 +2643,18 @@
     },
     "q_measured": 1.0501820467412368,
     "q_new": 1.0564070142181483,
-    "q_in_force": 1.0458052082199163,
-    "in_force": true
+    "q_october": 1.0458052082199163,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.5298602188805772,
+    "w2": 0.5265154290598875,
+    "anchor_err_pct": {
+     "1anchor": 0.6871738623689394,
+     "2anchor": 0.6875666084594556
+    },
+    "p10": 633.5754285714286,
+    "p90": 709.7182857142858,
+    "black_dn": 63.996
    },
    {
     "led": "red_orange",
@@ -2479,8 +2739,18 @@
     },
     "q_measured": 1.0448086598410802,
     "q_new": 1.0502475595572287,
-    "q_in_force": 1.0401173886080732,
-    "in_force": true
+    "q_october": 1.0401173886080732,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.526794581217819,
+    "w2": 0.5234211893080639,
+    "anchor_err_pct": {
+     "1anchor": 0.4893374713901055,
+     "2anchor": 0.49177177123234106
+    },
+    "p10": 629.5594285714287,
+    "p90": 704.7022857142858,
+    "black_dn": 64.012
    },
    {
     "led": "red_orange",
@@ -2565,8 +2835,18 @@
     },
     "q_measured": 1.0422821848292478,
     "q_new": 1.048023302326758,
-    "q_in_force": 1.0371903929925308,
-    "in_force": true
+    "q_october": 1.0371903929925308,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.524724827563861,
+    "w2": 0.5232875765901244,
+    "anchor_err_pct": {
+     "1anchor": 0.5628593770402368,
+     "2anchor": 0.5647356276362148
+    },
+    "p10": 667.742,
+    "p90": 736.242,
+    "black_dn": 64.008
    },
    {
     "led": "royal_blue",
@@ -2651,8 +2931,18 @@
     },
     "q_measured": 0.9971529329883302,
     "q_new": 1.002726123279301,
-    "q_in_force": 1.0262660227717197,
-    "in_force": true
+    "q_october": 1.0262660227717197,
+    "had_model": true,
+    "anchor_form": "1anchor",
+    "w1": 0.5012153012888496,
+    "w2": 0.5015125803063443,
+    "anchor_err_pct": {
+     "1anchor": 0.6927796048971535,
+     "2anchor": 0.6930372141241925
+    },
+    "p10": 675.75,
+    "p90": 735.25,
+    "black_dn": 64.0
    },
    {
     "led": "royal_blue",
@@ -2737,8 +3027,18 @@
     },
     "q_measured": 1.0050165743850565,
     "q_new": 1.0108599658624795,
-    "q_in_force": null,
-    "in_force": false
+    "q_october": null,
+    "had_model": false,
+    "anchor_form": "1anchor",
+    "w1": 0.5072342084209617,
+    "w2": 0.503589983538314,
+    "anchor_err_pct": {
+     "1anchor": 0.7278771503491654,
+     "2anchor": 0.7279472924147212
+    },
+    "p10": 644.9290000000001,
+    "p90": 714.5790000000001,
+    "black_dn": 63.996
    },
    {
     "led": "royal_blue",
@@ -2828,8 +3128,18 @@
     },
     "q_measured": 1.0077156868071953,
     "q_new": 1.0154462270631164,
-    "q_in_force": null,
-    "in_force": false
+    "q_october": null,
+    "had_model": false,
+    "anchor_form": "1anchor",
+    "w1": 0.509724643298712,
+    "w2": 0.5056803548165044,
+    "anchor_err_pct": {
+     "1anchor": 1.0722271536847128,
+     "2anchor": 1.073590776144151
+    },
+    "p10": 640.988,
+    "p90": 710.988,
+    "black_dn": 64.012
    },
    {
     "led": "royal_blue",
@@ -2914,8 +3224,18 @@
     },
     "q_measured": 1.0107604038726195,
     "q_new": 1.0181533056387926,
-    "q_in_force": null,
-    "in_force": false
+    "q_october": null,
+    "had_model": false,
+    "anchor_form": "1anchor",
+    "w1": 0.5107671964249648,
+    "w2": 0.5073534590051506,
+    "anchor_err_pct": {
+     "1anchor": 0.8518077781212829,
+     "2anchor": 0.852344421861595
+    },
+    "p10": 594.492,
+    "p90": 649.567,
+    "black_dn": 64.008
    },
    {
     "led": "violet",
@@ -3005,8 +3325,18 @@
     },
     "q_measured": 0.9340854952068073,
     "q_new": 0.9401271245259915,
-    "q_in_force": 0.9579335123126025,
-    "in_force": true
+    "q_october": 0.9579335123126025,
+    "had_model": true,
+    "anchor_form": "2anchor",
+    "w1": 0.4757583631659311,
+    "w2": 0.4646733485325347,
+    "anchor_err_pct": {
+     "1anchor": 0.8707760046799518,
+     "2anchor": 0.8683277279096124
+    },
+    "p10": 654.175,
+    "p90": 743.25,
+    "black_dn": 64.0
    },
    {
     "led": "violet",
@@ -3091,8 +3421,18 @@
     },
     "q_measured": 0.989231566915139,
     "q_new": 0.9942587382926094,
-    "q_in_force": null,
-    "in_force": false
+    "q_october": null,
+    "had_model": false,
+    "anchor_form": "2anchor",
+    "w1": 0.49149713142815943,
+    "w2": 0.5027879242918535,
+    "anchor_err_pct": {
+     "1anchor": 0.5418098031775287,
+     "2anchor": 0.5391839373378282
+    },
+    "p10": 563.004,
+    "p90": 658.4754285714287,
+    "black_dn": 63.996
    },
    {
     "led": "violet",
@@ -3177,8 +3517,18 @@
     },
     "q_measured": 0.9910230699764725,
     "q_new": 0.9968241593952595,
-    "q_in_force": null,
-    "in_force": false
+    "q_october": null,
+    "had_model": false,
+    "anchor_form": "2anchor",
+    "w1": 0.4924640290807085,
+    "w2": 0.5043931562679982,
+    "anchor_err_pct": {
+     "1anchor": 0.6503181937175695,
+     "2anchor": 0.6478037224580291
+    },
+    "p10": 561.3737142857144,
+    "p90": 655.6022857142859,
+    "black_dn": 64.012
    },
    {
     "led": "violet",
@@ -3268,8 +3618,18 @@
     },
     "q_measured": 0.9178588057702144,
     "q_new": 0.9256095261415518,
-    "q_in_force": null,
-    "in_force": false
+    "q_october": null,
+    "had_model": false,
+    "anchor_form": "2anchor",
+    "w1": 0.4716824808251582,
+    "w2": 0.454495083739909,
+    "anchor_err_pct": {
+     "1anchor": 1.2068974108838448,
+     "2anchor": 1.2023777105833577
+    },
+    "p10": 613.992,
+    "p90": 711.742,
+    "black_dn": 64.008
    }
   ],
   "mask_px": 13097

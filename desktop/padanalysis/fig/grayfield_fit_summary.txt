@@ -10,5 +10,6 @@ the same reflectance, the two separate here.  Bottom: q = sample-ROI
 brightness divided by the straight-line blend of the two chips at the
 sample's position.  1.0 = light falls in a straight line from chip to chip;
 above 1 = the sample is brighter than that line.  Circles: measured in
-gray011's photos; crosses: the new fit; open diamonds: the model now in
-force (fitted 2026-10-28 on gray cards), evaluated on the same grid.
+gray011's photos; crosses: the new fit (in force since 2026-11-22); open
+diamonds: the October model (fitted 2026-10-28 on gray cards ZP1001-5,
+superseded), evaluated on the same grid.

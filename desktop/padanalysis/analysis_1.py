@@ -225,8 +225,12 @@ MAX_SAT_FRACTION = 0.001
 #: Then "+measured_top" on 2026-11-15, when the cassette holders' pad top
 #: began to be measured instead of placed 53.34 rows above the bottom (it sat
 #: about one row too high, on the backing strip; `padrect._measure_top`).
+#: Then "+ff_gray011" on 2026-11-22, when all 36 LED x layer flat fields
+#: were refitted from captures/gray011.h5 (gray paper in place of the
+#: cassette; analysisref 'gray011', fit bound roi rowid 52;
+#: `grayfield_study` steps 2-3), 9 of them for the first time.
 CHAIN = ("dark_level+divisor_map+hot_mask+pre_white+ff_union+guided_sides"
-         "+measured_top")
+         "+measured_top+ff_gray011")
 
 #: Holder layout for each cassette `samples.cap_style`.  A sample whose
 #: cap_style is listed gets this layout instead of padrect's guess from the
@@ -294,9 +298,11 @@ def models() -> dict:
     """
     Return `{(led, layer): LayerModel}` for the published flat fields.
 
-    Loaded once from `src/colorimeter.sqlite` (read-only) and cached.  27
-    cells are published and all are marked usable; a cell not in this dict
-    has no white correction and cannot be balanced at all.
+    Loaded once from `src/colorimeter.sqlite` (read-only) and cached.  Since
+    2026-11-22, 40 cells are published and usable: the 36 LED x layer cells
+    fitted from gray011 (`grayfield_study`) and the 4 white cells of
+    'bound_union_a'.  A cell not in this dict, or not usable, has no white
+    correction and cannot be balanced at all.
 
     Returns:
         The model dict from `whitecorr.load_models()`.

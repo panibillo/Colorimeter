@@ -27,8 +27,12 @@ Steps (in `run()`):
   2  fits_gray  gray011: a polynomial per LED x layer (36) over the gray
               paper and the two chips, degree chosen by leaving out one
               region at a time (gray1, gray2, the sample ROI +20 %); compared
-              with the models in force.  Results in grayfield_out/
-              fits_gray011.json; NOT written to the database.
+              with the models then in force; chip weights of both anchor
+              forms.  Results in grayfield_out/fits_gray011.json.
+  3  build_models, fix_index, publish_models, check_models: the 36 fits
+              put in force in src/colorimeter.sqlite `layermodels` (Bill,
+              2026-11-22), superseding 'bound_union_a'; read back and tried
+              on every C1xxx capture (113, no failures).
 
 Units: DN = raw camera counts (10-bit, 0-1023) minus the dark level
 (64.0 DN in these files); bigger = brighter.  Coordinates are bound-crop
@@ -291,7 +295,7 @@ its width grows by 20 % and 40 %.  Brighter = more light back.
 #
 # Question: what illumination shape does each of the 36 LED x layer
 # channels have, fitted from gray011's brightest unclipped set of repeats,
-# and how does it compare with the model in force (`layermodels`,
+# and how does it compare with the October models (`layermodels`,
 # analysisref 'bound_union_a', fitted 2026-10-28 on gray cards ZP1001-5)?
 # Decision it can change: which models are put in force (not done here:
 # nothing is written to the database).
@@ -390,16 +394,48 @@ def _holdouts(c, shape):
             "sample+20%": grown}
 
 
+def _weights(g, t, form):
+    """
+    Chip weights (w1, w2) from the gains g = (gray1, sample, gray2), as
+    `flatfield_pool.make_anchors`: '1anchor' = one brightness scale fitted
+    to both chips by least squares, w = gs g_k / (g1^2 + g2^2); '2anchor' =
+    each chip pegs its own side, w1 = (1 - t) gs / g1, w2 = t gs / g2.
+    """
+    g1, gs, g2 = g
+    if form == "1anchor":
+        d = g1 * g1 + g2 * g2
+        return gs * g1 / d, gs * g2 / d
+    return (1 - t) * gs / g1, t * gs / g2
+
+
 def _q(field, roi, t):
     """sample mean / straight-line blend of the chip means at the sample."""
     m = {n: np.nanmean(field[r]) for n, r in roi.items()}
     return m["sample"] / ((1 - t) * m["gray1"] + t * m["gray2"])
 
 
+def october_models():
+    """The 'bound_union_a' rows (fitted 2026-10-28 on gray cards
+    ZP1001-5; superseded 2026-11-22), as `whitecorr.LayerModel`s."""
+    import sqlite3
+    import whitecorr
+    conn = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            "SELECT l.*, r.x AS bound_x, r.y AS bound_y, r.w AS bound_w, "
+            "r.h AS bound_h FROM layermodels l LEFT JOIN roi r ON r.rowid = "
+            "l.roibound WHERE l.analysisref = 'bound_union_a'").fetchall()
+    finally:
+        conn.close()
+    return {(r["led_color"], r["bayer_layer"]): whitecorr.LayerModel(r)
+            for r in rows}
+
+
 def fits_gray(f=FILE_REPS):
     """
     Step 2: fit every LED x layer of `f`, choose the degree, compare with
-    the model in force.
+    the October models ('bound_union_a').
 
     Per channel and degree: the fit over the mask; the in-mask rms residual
     (% of the fit); and, for each held-out region, the fit without it and
@@ -408,7 +444,7 @@ def fits_gray(f=FILE_REPS):
     of the best.  For the chosen fit: mean residual (%) over gray1, gray2,
     sample, the paper and the chips; q = sample / straight-line blend of the
     chips at the sample (1.0 = light straight across), for the measurement,
-    the new fit, and the model in force on the same grid.
+    the new fit, and the October model on the same grid.
 
     Returns:
         dict: file, mask (bool array), t (sample position between chips),
@@ -428,7 +464,7 @@ def fits_gray(f=FILE_REPS):
                     c.rects["gray1"][2] + 15) | mask & \
         (np.arange(shape[1])[None, :] > c.rects["gray2"][0] - 15)
     areas = {**roi, "paper": mask & ~chips, "chips": chips}
-    models = a1.models()
+    models = october_models()
     out, imgs, fits = [], {}, {}
     for r in reps:
         if r["led"] == "white" or r["best_us"] is None:
@@ -454,6 +490,26 @@ def fits_gray(f=FILE_REPS):
         resid = {a: float(100 * np.mean(((img - p["surf"]) / p["surf"])
                                         [m & p["keep"]])) for a, m in
                  areas.items()}
+        # anchors (as flatfield_pool.make_anchors): the chips' and the
+        # sample's mean gain under the unit-mean field, the weights of both
+        # forms, and each form's error at the sample when the fit is made
+        # without the sample (+20 %): predicted w1 m1 + w2 m2 vs measured
+        def gains(s):
+            g = s / s.mean()
+            return [float(g[roi[n]].mean()) for n in ("gray1", "sample",
+                                                      "gray2")]
+        ms = [float(img[roi[n]].mean()) for n in ("gray1", "sample",
+                                                  "gray2")]
+        _, _, _, s_out = robust_fit(img, mask & ~hold["sample+20%"], deg)
+        anchor_err = {}
+        for form in ("1anchor", "2anchor"):
+            w = _weights(gains(s_out), t, form)
+            anchor_err[form] = float(100 * ((w[0] * ms[0] + w[1] * ms[2])
+                                            / ms[1] - 1))
+        form = ("1anchor" if abs(anchor_err["1anchor"]) <
+                abs(anchor_err["2anchor"]) else "2anchor")
+        w1, w2 = _weights(gains(p["surf"]), t, form)
+        pooled = np.concatenate([img[roi[n]] for n in roi])
         m = models.get((led, lay))
         q_old = None
         if m is not None and m.usable and hasattr(m, "coef"):
@@ -474,7 +530,11 @@ def fits_gray(f=FILE_REPS):
             resid_pct=resid,
             q_measured=float(_q(img, roi, t)), q_new=float(_q(p["surf"],
                                                               roi, t)),
-            q_in_force=q_old, in_force=bool(q_old is not None)))
+            q_october=q_old, had_model=bool(q_old is not None),
+            anchor_form=form, w1=w1, w2=w2, anchor_err_pct=anchor_err,
+            p10=float(np.percentile(pooled, 10)),
+            p90=float(np.percentile(pooled, 90)),
+            black_dn=float(c.dark_level(lay, led, c.labels(led)[0]))))
         imgs[(led, lay)], fits[(led, lay)] = img, p["surf"]
     c.reader.close()
     return dict(file=f, bound=list(c.bound), t=float(t), mask=mask,
@@ -486,10 +546,10 @@ def summarize_fits(res):
     print(f"\n{res['file']}: fits over {int(res['mask'].sum())} px "
           f"(paper + chips); t = {res['t']:.4f}")
     print("  channel        DN  deg  rms%  hold-out err % (g1, g2, samp)  "
-          "resid % paper/chips   q meas   q new  q in force")
+          "resid % paper/chips   q meas   q new  q October")
     for r in res["rows"]:
         h = r["hold_pct"]
-        qo = f"{r['q_in_force']:.4f}" if r["q_in_force"] else "  none"
+        qo = f"{r['q_october']:.4f}" if r["q_october"] else "  none"
         print(f"  {r['led'] + '.' + r['layer']:14s} {r['median_dn']:4.0f} "
               f"{r['degree'][0]},{r['degree'][1]}  {r['rms_pct']:4.2f}  "
               f"{h['gray1']:+5.2f} {h['gray2']:+5.2f} {h['sample+20%']:+5.2f}"
@@ -525,7 +585,13 @@ sample, the paper and the chips, % (a step between paper and chips shows
 here).  q = sample mean / ((1 - t) gray1 mean + t gray2 mean), t = the
 sample's position between the chips' centers: 1.0 = light falls in a
 straight line from chip to chip; q_measured from the photos, q_new from the
-new fit, q_in_force from the model now in `layermodels` on the same grid.
+new fit, q_october from the October model ('bound_union_a', fitted
+2026-10-28 on gray cards ZP1001-5) on the same grid.  had_model = that
+channel had an October model.  anchor_form, w1, w2 = the chip weights
+(flatfield_pool.make_anchors); anchor_err_pct = each form's error at the
+sample (%) with the sample +20 % left out of the fit; p10, p90 = 10th / 90th
+percentile of the photos' signal over the three ROIs together, DN;
+black_dn = dark level subtracted, DN.  Put in force 2026-11-22 (step 3).
 """
 
 
@@ -598,9 +664,9 @@ def show_fits(res, examples=(("green", "Gb"), ("violet", "R"),
                label="measured (gray011 photos)")
     ax[2].plot(x, [r["q_new"] for r in rows], "x", ms=6,
                label="new fit")
-    ax[2].plot(x, [r["q_in_force"] if r["q_in_force"] else np.nan
+    ax[2].plot(x, [r["q_october"] if r["q_october"] else np.nan
                    for r in rows], "D", ms=4, mfc="none",
-               label="model in force (2026-10-28)")
+               label="October model (2026-10-28, gray cards)")
     ax[2].axhline(1, color="k", lw=0.5)
     ax[2].set_ylabel("q = sample / straight-line\nblend of chips")
     ax[2].legend(fontsize=8)
@@ -650,9 +716,151 @@ the same reflectance, the two separate here.  Bottom: q = sample-ROI
 brightness divided by the straight-line blend of the two chips at the
 sample's position.  1.0 = light falls in a straight line from chip to chip;
 above 1 = the sample is brighter than that line.  Circles: measured in
-gray011's photos; crosses: the new fit; open diamonds: the model now in
-force (fitted 2026-10-28 on gray cards), evaluated on the same grid.
+gray011's photos; crosses: the new fit (in force since 2026-11-22); open
+diamonds: the October model (fitted 2026-10-28 on gray cards ZP1001-5,
+superseded), evaluated on the same grid.
 """
+
+
+# ── Step 3: put the gray011 fits in force (Bill, 2026-11-22) ────────
+#
+# Bill: "I would like to make all new models.  They will be more accurate
+# for the yellow-brown study data."  The 36 LED x layer rows of
+# `layermodels` are superseded (active = 0, never deleted) by the step-2
+# fits; the 4 'white' rows stay (gray011 has one white photo).
+
+#: The instrument database the chain reads (`whitecorr.DB`).
+DB = HERE.parent.parent / "src" / "colorimeter.sqlite"
+#: roi.rowid of the sample, chip 1 (gray1, left), chip 2 (gray2, right) and
+#: the bound gray011 was cropped to (974, 608, 398, 230): the fit domain.
+ROW_SAMPLE, ROW_CHIP1, ROW_CHIP2, ROW_BOUND = 53, 51, 50, 52
+ANALYSISREF = "gray011"
+
+
+def build_models(res):
+    """
+    One `layermodel_repo.LayerModel` per channel of `fits_gray`'s result,
+    in the form `flatfield_pool.build_layermodels` writes: weights of the
+    chosen anchor form; p10/p90 = 10th/90th percentile of the photos' mean
+    signal over the three ROIs together (DN at exposure_us); the polynomial
+    as coef_json over the gray011 bound (roi ROW_BOUND); rho = q_new;
+    loo_pct = the chosen form's error at the sample with the sample (+20 %)
+    left out of the fit (there is one placement, so no leave-one-placement-
+    out; the remark gives the worst region hold-out too).
+    """
+    import json
+    sys.path.insert(0, str(HERE.parent.parent / "src"))
+    from layermodel_repo import LayerModel
+    out = []
+    for r in res["rows"]:
+        coef_json = json.dumps(dict(
+            deg_y=r["degree"][0], deg_x=r["degree"][1], terms=r["terms"],
+            coef=r["coef"], domain_rows=r["domain"][0],
+            domain_cols=r["domain"][1]))
+        worst = max(abs(v) for v in r["hold_pct"].values())
+        out.append(LayerModel(
+            usable=True, led_color=r["led"], bayer_layer=r["layer"],
+            exposure_us=int(r["exposure_us"]), roisamp=ROW_SAMPLE,
+            roi1=ROW_CHIP1, roi2=ROW_CHIP2, w1=r["w1"], w2=r["w2"],
+            p10=r["p10"], p90=r["p90"], black_dn=r["black_dn"],
+            roibound=ROW_BOUND, deg_y=r["degree"][0], deg_x=r["degree"][1],
+            coef_json=coef_json, norm_mean=r["norm_mean"],
+            anchor_form=r["anchor_form"], rho=r["q_new"],
+            loo_pct=abs(r["anchor_err_pct"][r["anchor_form"]]),
+            analysisref=ANALYSISREF,
+            remark=(f"gray paper, one placement; {r['photos']} photos at "
+                    f"{r['exposure_us']} us applied; fit over paper + chips;"
+                    f" loo_pct = sample(+20 %) hold-out of this form; worst "
+                    f"region hold-out {worst:.2f} %")))
+    return out
+
+
+def fix_index(db):
+    """
+    Make `ix_layermodels_led_layer_active` what src/db_DDL.sql says: a plain
+    index on (led_color, bayer_layer, active).  The live database had it
+    UNIQUE, which allows only one superseded row per LED x layer, so a
+    second supersede (layermodel_repo.write_models) cannot be written.
+
+    Returns:
+        str: the index definition before the change.
+    """
+    import sqlite3
+    conn = sqlite3.connect(db)
+    try:
+        before = conn.execute("select sql from sqlite_master where name = "
+                              "'ix_layermodels_led_layer_active'").fetchone()
+        with conn:
+            conn.execute("DROP INDEX IF EXISTS "
+                         "ix_layermodels_led_layer_active")
+            conn.execute("CREATE INDEX ix_layermodels_led_layer_active "
+                         "ON layermodels (led_color, bayer_layer, active)")
+    finally:
+        conn.close()
+    return before[0] if before else None
+
+
+def publish_models(models, db):
+    """
+    Supersede and insert through `layermodel_repo.write_models`, pointed at
+    `db` for the length of the call (as flatfield_pool.write_layermodels).
+
+    Returns:
+        int: rows inserted.
+    """
+    sys.path.insert(0, str(HERE.parent.parent / "src"))
+    import db_manager
+    import layermodel_repo
+    was = db_manager.DBNAME
+    db_manager.DBNAME = str(db)
+    try:
+        return layermodel_repo.write_models(models, analysisref=ANALYSISREF)
+    finally:
+        db_manager.DBNAME = was
+
+
+def check_models(db, samples=("C1061", "C1071"), check_all=None):
+    """
+    Read the models back from `db` the way the chain does
+    (`whitecorr.load_models`) and build `padphot.divisor_map` for every
+    channel on each sample's post-image and pre-image.
+
+    Args:
+        check_all: optional list of capture names to test for chips outside
+            the new fit domain (divisor_map raises ValueError there).
+
+    Returns:
+        dict: n_active, n_gray011, failures (list of str).
+    """
+    import whitecorr
+    import padphot
+    ms = whitecorr.load_models(db)
+    fails = []
+    for s in list(samples) + list(check_all or []):
+        for sec in ("", a1.PRE):
+            try:
+                c = probe.Capture(s, sec)
+            except KeyError:
+                continue
+            shape = a1.layer_shape(s, sec)
+            ch1 = rect_mask(shape, c.rects["gray1"])
+            ch2 = rect_mask(shape, c.rects["gray2"])
+            for (led, lay), m in ms.items():
+                if not m.usable or led not in c.leds:
+                    continue
+                got = c.layer(led, c.labels(led)[0], lay)
+                if got is None:
+                    continue
+                try:
+                    padphot.divisor_map(m, c.bound, ch1, ch2, got[0])
+                except Exception as e:
+                    fails.append(f"{s} {sec or 'post'} {led}.{lay}: {e}")
+            c.reader.close()
+    return dict(n_active=len(ms),
+                n_gray011=sum(1 for m in ms.values()
+                              if getattr(m, "bound", None) ==
+                              (974, 608, 398, 230)),
+                failures=fails)
 
 
 def run():
@@ -669,6 +877,13 @@ def run():
         summarize_fits(res)
         _save_json("fits_gray011", json_fits(res), ABOUT_FITS)
         show_fits(res)
+    if 0:   # 3: put the fits in force -- DONE 2026-11-22 (36 rows,
+        #     analysisref 'gray011'; backup src/colorimeter.sqlite.
+        #     2026-11-22-before-gray011).  Rerunning supersedes them again.
+        res = fits_gray()
+        print("index before:", fix_index(str(DB)))
+        print("inserted", publish_models(build_models(res), DB))
+        print(check_models(DB))
 
 
 if __name__ == "__main__":
