@@ -1,16 +1,20 @@
 color_3l_*.png -- step 3l, C1052-C1071 (made by color_study.py, study_3l,
-show_3l).  19 strips: C1052-C1069 and C1071; C1070 left out (no treatments
-row); C1068 is strip C1066 exposed a second time (100 ug/L in all) and is
+show_3l).  19 strips: C1052-C1069 and C1071; C1070 left out (a second
+copy of C1068's post-image; Bill: no use); C1068 is strip C1066 exposed a second time (100 ug/L in all) and is
 divided by C1066's pre-image.  standard_conc from the treatments table.
 Cassette H1 = C1052-C1058, H2 = C1059 on (treatments.test_equip).
 
 A (absorbance) = -log10(post-image / the strip's pre-image lined up), per
 pixel and channel, averaged over the pad interior (8 or more layer px from
 every edge).  Bigger = darker, more dye; 0 = unchanged.  mA = 0.001 A.
-A channel is one LED with one camera layer, e.g. cyan.Gr.  28 channels.
-Left out: amber.B, blue.R, cyan.R, red.B, red.R, red_orange.B, red_orange.R, royal_blue.R (too weak, below 25 DN, clipped, or one photo in some
-strip; reasons in color_out/ideal_colors_3l.json).  Flat fields: the gray011
-models (in force 2026-11-22; analysis_1.CHAIN "+ff_gray011").
+A channel is one LED with one camera layer, e.g. cyan.B; G = the mean of
+the two green layers Gb and Gr, taken on R before the log (Bill,
+2026-11-22).  21 channels.  A channel whose every exposure clips may use
+one clipped on up to 3 % of the pad (those pixels left out), and a channel
+read from a single photo is accepted (Bill, 2026-11-22).
+Left out: amber.B, blue.R, cyan.R, red.B, red_orange.B, royal_blue.R (too weak, below 25 DN, in some strip; reasons in
+color_out/ideal_colors_3l.json).  Flat fields: the gray011 models (in
+force 2026-11-22; analysis_1.CHAIN "+ff_gray011").
 
 Colors: V = mean of C1062 and C1063 (4 ug/L; violet and royal_blue only),
 Y = C1052 (12.8), O = C1054 (40) or C1067 (80), B = C1071 (320).  Each is
@@ -28,7 +32,7 @@ color_3l_lists.png
 color_3l_amounts.png
   x: strips in order of standard_conc (ug/L and cassette under the name).
   Top four panels: the amount of V, Y, O, B in each strip, from a fit of
-     its 28 channels as even darkening + V + Y + O + B, weighted by
+     its 21 channels as even darkening + V + Y + O + B, weighted by
      1 / per-pixel noise variance.  Circles: O = C1054; open squares: O =
      C1067.  Error bars: 2 x the error the strip's own leftover implies
      (a leftover of at least 1 mA is assumed: the C1062 vs C1063 shape
@@ -36,7 +40,7 @@ color_3l_amounts.png
      An amount below 0 beyond its bar means the strip is not a mix of these
      colors.
   Fifth: the even darkening, A.
-  Bottom: leftover = rms over the 28 channels of (measured - fitted A), mA.
+  Bottom: leftover = rms over the 21 channels of (measured - fitted A), mA.
      Dotted line: how far the two 4 ug/L strips C1062 and C1063 differ in
      shape (1.7 mA), the best agreement two strips have shown.
 

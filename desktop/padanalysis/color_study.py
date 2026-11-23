@@ -1521,7 +1521,8 @@ SHOW_DIRS = 5
 SHOW_SCORES = 4
 
 
-def white_channels_3f(files, leds=PRE_LEDS, layers=LAYERS):
+def white_channels_3f(files, leds=PRE_LEDS, layers=LAYERS, clip_ok=0.0,
+                      one_photo=False):
     """
     Channels with a usable flat-field model (`analysis_1.models`) and
     usable (`analysis_1.rung_verdict`) in both the pre-image and the
@@ -1530,7 +1531,12 @@ def white_channels_3f(files, leds=PRE_LEDS, layers=LAYERS):
 
     Args:
         files: list of file names.
-        leds, layers: what to try.
+        leds, layers: what to try.  Layer "G" = the mean of Gb and Gr
+            (`frame_g`); it needs both.
+        clip_ok: share of the pad allowed at the clipping ceiling when no
+            exposure is free of it (`analysis_1.rung_verdict`); 0 = strict.
+        one_photo: True accepts a channel read from a single photo (no
+            repeats; its own camera noise is then not measured).
 
     Returns:
         (keep, dropped): keep, list of (led, layer), LED order of `leds`
@@ -1541,8 +1547,9 @@ def white_channels_3f(files, leds=PRE_LEDS, layers=LAYERS):
     for led in leds:
         for lay in layers:
             cell, why = (led, lay), []
-            m = a1.models().get(cell)
-            if m is None or not m.usable:
+            parts = [(led, x) for x in (("Gb", "Gr") if lay == "G" else (lay,))]
+            ms = [a1.models().get(c) for c in parts]
+            if any(m is None or not m.usable for m in ms):
                 # no flat-field fit: the weak layers, where the LED barely
                 # reaches the layer (calibration p90 15-86 DN); the
                 # gray-chip divisor cannot be built without the fit
@@ -1551,14 +1558,17 @@ def white_channels_3f(files, leds=PRE_LEDS, layers=LAYERS):
             for f in files:
                 for sec in ("", a1.PRE):
                     tag = f"{f} {'pre' if sec else 'post'}"
-                    try:
-                        rung, reason = a1.rung_verdict(f, cell, sec)
-                    except Exception as e:          # e.g. layer not stored
-                        rung, reason = None, f"{type(e).__name__}: {e}"
-                    if rung is None:
-                        why.append(f"{tag}: {reason}")
-                    elif len(a1.repeat_labels(f, cell, rung, sec)) < 2:
-                        why.append(f"{tag}: one photo")
+                    for part in parts:
+                        try:
+                            rung, reason = a1.rung_verdict(f, part, sec,
+                                                           clip_ok=clip_ok)
+                        except Exception as e:      # e.g. layer not stored
+                            rung, reason = None, f"{type(e).__name__}: {e}"
+                        if rung is None:
+                            why.append(f"{tag}: {reason}")
+                        elif not one_photo and len(a1.repeat_labels(
+                                f, part, rung, sec, clip_ok=clip_ok)) < 2:
+                            why.append(f"{tag}: one photo")
             if why:
                 dropped[a1.cell_name(cell)] = why
             else:
@@ -1567,7 +1577,29 @@ def white_channels_3f(files, leds=PRE_LEDS, layers=LAYERS):
     return keep, dropped
 
 
-def pca_data_3f(files, chans):
+def frame_g(f, cell, sec, clip_ok=0.0):
+    """
+    `shading_review.frame` for one channel; layer "G" is the mean of the Gb
+    and Gr layers' R, per pixel, before any log (Bill, 2026-11-22: average
+    the two greens from now on).  A of the mean differs from the mean of
+    the two A's by about d^2 / 8 for a Gb-Gr difference d: 0.03 mA at
+    d = 1.5 %, the largest seen (red LEDs).
+
+    Returns:
+        dict: R (array), frames (list: the photos averaged; for G the
+        shorter of the two layers' lists), rung (for G "Gb rung/Gr rung"),
+        inner (bool array).
+    """
+    led, lay = cell
+    if lay != "G":
+        return sr.frame(f, cell, sec, clip_ok=clip_ok)
+    a, b = (sr.frame(f, (led, x), sec, clip_ok=clip_ok) for x in ("Gb", "Gr"))
+    return dict(R=(a["R"] + b["R"]) / 2,
+                frames=min(a["frames"], b["frames"], key=len),
+                rung=f"{a['rung']}/{b['rung']}", inner=a["inner"])
+
+
+def pca_data_3f(files, chans, clip_ok=0.0):
     """
     Every interior pad pixel's list of A, and each channel's camera noise.
 
@@ -1579,7 +1611,9 @@ def pca_data_3f(files, chans):
 
     Args:
         files: dict sample -> file.
-        chans: list of (led, layer).
+        chans: list of (led, layer); layer "G" = mean of Gb and Gr
+            (`frame_g`), whose camera noise is not measured (NaN).
+        clip_ok: as `white_channels_3f`.
 
     Returns:
         dict:
@@ -1598,14 +1632,15 @@ def pca_data_3f(files, chans):
         pre = cs.pre_source(f)
         A, noise, info = [], [], {}
         for cell in chans:
-            fpost = sr.frame(f, cell, "")
-            fpre = sr.frame(pre, cell, a1.PRE)
+            fpost = frame_g(f, cell, "", clip_ok)
+            fpre = frame_g(pre, cell, a1.PRE, clip_ok)
             Rpost = np.array(fpost["R"], float)
             Rpre = np.array(fpre["R"], float)
             on = ws._carry(pre, a1.PRE, f, "", Rpre, Rpost.shape)
             with np.errstate(invalid="ignore", divide="ignore"):
                 A.append(-np.log10(Rpost / on))
-            noise.append(np.hypot(frame_noise(f, cell, "", fpost),
+            noise.append(float("nan") if cell[1] == "G" else
+                         np.hypot(frame_noise(f, cell, "", fpost),
                                   frame_noise(pre, cell, a1.PRE, fpre)))
             info[a1.cell_name(cell)] = [fpost["rung"], len(fpost["frames"]),
                                         fpre["rung"], len(fpre["frames"])]
@@ -1624,10 +1659,10 @@ def pca_data_3f(files, chans):
                 sample=np.array(smp), where=where, photos=photos)
 
 
-_D3F = {}    # files key -> (channels kept, dropped, pca_data_3f result)
+_D3F = {}    # (files, options) key -> (kept, dropped, pca_data_3f result)
 
 
-def data_3f(files=None):
+def data_3f(files=None, layers=LAYERS, clip_ok=0.0, one_photo=False):
     """
     `white_channels_3f` and `pca_data_3f` for `files`, read once per run
     and shared by steps 3f, 3f-2, 3g and 3h.
@@ -1637,10 +1672,12 @@ def data_3f(files=None):
         reasons, and `pca_data_3f`'s dict.
     """
     files = files or FILES_3F
-    key = tuple(files.items())
+    key = (tuple(files.items()), tuple(layers), clip_ok, one_photo)
     if key not in _D3F:
-        keep, dropped = white_channels_3f(list(files.values()))
-        _D3F[key] = (keep, dropped, pca_data_3f(files, keep))
+        keep, dropped = white_channels_3f(list(files.values()),
+                                          layers=layers, clip_ok=clip_ok,
+                                          one_photo=one_photo)
+        _D3F[key] = (keep, dropped, pca_data_3f(files, keep, clip_ok))
     return _D3F[key]
 
 
@@ -2439,7 +2476,7 @@ def count_3i(files=None):
                 lists=lists)
 
 
-def neighbor_noise(files=None):
+def neighbor_noise(files=None, **opt):
     """
     Per-pixel noise of every channel, and how it is shared between them,
     from right-hand-neighbor differences.
@@ -2456,7 +2493,7 @@ def neighbor_noise(files=None):
         n  number of neighbor pairs used.
     """
     files = files or FILES_3I
-    keep, _, d = data_3f(files)
+    keep, _, d = data_3f(files, **opt)     # opt: `data_3f`'s options
     D = []
     for s, rr, cc in d["where"]:
         Xs = d["X"][d["sample"] == s]              # (pixels, channels)
@@ -3598,11 +3635,16 @@ REF_SETS_3L = {
 #: A strip is 'at the ceiling' if its violet.B mean A is at least this
 #: (violet stops near 0.75-0.85 A above ~150 ug/L, step 3i).
 CEIL_3L = 0.70
+#: How 3l reads its channels (Bill, 2026-11-22): the two green layers
+#: averaged in R (layer "G", `frame_g`); a channel whose every exposure
+#: clips may use one clipped on up to 3 % of the pad, those pixels left out
+#: (`analysis_1.CLIP_OK_PAD`); a channel read from one photo is accepted.
+OPT_3L = dict(layers=("B", "G", "R"), clip_ok=a1.CLIP_OK_PAD, one_photo=True)
 #: Channels printed in the tables, one per LED.
-SHOW_3L = ("violet.B", "royal_blue.B", "blue.B", "cyan.B", "green.Gr",
-           "amber.R", "red_orange.Gr", "red.Gr", "photo_red.R")
-#: Line-color channels (`line_color`); red_orange.R is not usable here.
-EYE_3L = {"R": ("amber.R", "red_orange.Gr"), "G": ("green.Gb", "green.Gr"),
+SHOW_3L = ("violet.B", "royal_blue.B", "blue.B", "cyan.B", "green.G",
+           "amber.R", "red_orange.G", "red.G", "photo_red.R")
+#: Line-color channels (`line_color`).
+EYE_3L = {"R": ("amber.R", "red_orange.G"), "G": ("green.G",),
           "B": ("royal_blue.B", "blue.B")}
 #: A pure color may dip this far below 0 A in a channel and still count as
 #: >= 0: the whole-strip error of a strip mean, 0.002-0.004 A (step 3h).
@@ -3662,8 +3704,8 @@ def lists_3l(files=None):
         channels as (led, layer), for the other 3l functions.
     """
     files = files or FILES_3L
-    keep, dropped, d = data_3f(files)
-    C, npairs = neighbor_noise(files)
+    keep, dropped, d = data_3f(files, **OPT_3L)
+    C, npairs = neighbor_noise(files, **OPT_3L)
     info = strip_info_3l(files)
     strips = {}
     for s in files:
@@ -4118,10 +4160,14 @@ Cassette H1 = C1052-C1058, H2 = C1059 on (treatments.test_equip).
 A (absorbance) = -log10(post-image / the strip's pre-image lined up), per
 pixel and channel, averaged over the pad interior (8 or more layer px from
 every edge).  Bigger = darker, more dye; 0 = unchanged.  mA = 0.001 A.
-A channel is one LED with one camera layer, e.g. cyan.Gr.  {n} channels.
-Left out: {dropped} (too weak, below 25 DN, clipped, or one photo in some
-strip; reasons in color_out/ideal_colors_3l.json).  Flat fields: the gray011
-models (in force 2026-11-22; analysis_1.CHAIN "+ff_gray011").
+A channel is one LED with one camera layer, e.g. cyan.B; G = the mean of
+the two green layers Gb and Gr, taken on R before the log (Bill,
+2026-11-22).  {n} channels.  A channel whose every exposure clips may use
+one clipped on up to 3 % of the pad (those pixels left out), and a channel
+read from a single photo is accepted (Bill, 2026-11-22).
+Left out: {dropped} (too weak, below 25 DN, in some strip; reasons in
+color_out/ideal_colors_3l.json).  Flat fields: the gray011 models (in
+force 2026-11-22; analysis_1.CHAIN "+ff_gray011").
 
 Colors: V = mean of C1062 and C1063 (4 ug/L; violet and royal_blue only),
 Y = C1052 (12.8), O = C1054 (40) or C1067 (80), B = C1071 (320).  Each is

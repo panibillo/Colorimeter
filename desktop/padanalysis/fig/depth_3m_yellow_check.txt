@@ -1,0 +1,19 @@
+depth_3m_yellow_check.png  (depth_study.py, show_yellow_check; step 3m (c))
+
+The question: where S1064 is cut deepest, is its color the yellow of
+the reference strips?  (S1064 was shaved from C1064, 40 ug/L, whose
+surface reads orange.)
+
+The 325 interior pixels of S1064 whose yellow share Y / (Y + O + B) is
+0.9 or more in the 3-color fit (step b, depth_3m_shares.png) are
+averaged into one list of A over the channels (top, gold dots; bars = 2
+standard errors).  A = -log10(R / dry-pad R), bigger = darker; G = mean of
+the Gb and Gr layers.
+
+Each yellow reference (C1052, 12.8 ug/L, the 3l yellow; C1057, 5 ug/L) is
+fitted to it as  e + k x reference list  (e = an even darkening, the same
+in every channel; k = how much of that yellow), all channels weighted
+equally (lines, top).  Bottom: the leftover, measured minus fitted, mA
+(0.001 A), with the band of +-2 standard errors of the mean list.  A
+leftover inside the band, or near the 1.7 mA by which the two 4 ug/L strips
+differ, means the shape matches.

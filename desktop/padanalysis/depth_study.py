@@ -53,6 +53,9 @@ Steps (in `run`):
        pad on the same photo (a check only; the bare strip is never a
        reference).
     a  show_maps_3m: figure -> fig/depth_3m_maps_<sample>.png (+ .txt).
+    c  yellow_check_3m: do the shaved pad's most yellow pixels have the
+       shape of a yellow reference strip?  Figure ->
+       fig/depth_3m_yellow_check.png (+ .txt).
     b  ref_lists_3m, amounts_3m: every interior pixel, of the shaved pad
        and of the original's surface, fitted as an even darkening plus
        amounts of the reference colors Y, O, B (the 3-color fit), and with
@@ -729,6 +732,149 @@ pixel's Y amount against its O amount.
 """
 
 
+# ── step (c): do the most yellow interior pixels match yellow? ─────────
+
+#: Pixels of the shaved pad taken as "deep yellow": yellow share
+#: Y / (Y + O + B) at least this in the 3-color fit (step b).
+SHARE_MIN_3M = 0.9
+#: Candidate yellow references: C1052 (12.8 ug/L, the 3l yellow) and C1057
+#: (5 ug/L, mostly surface; carries some V).
+YELLOWS_3M = {"Y C1052": ("C1052",), "Y C1057": ("C1057",)}
+
+
+def yellow_check_3m(m, d, yellows, shaved="S1064", share_min=SHARE_MIN_3M):
+    """
+    Step (c): do the shaved pad's most yellow pixels have the shape of a
+    yellow reference?  (Bill's stop rule for 3m.)
+
+    The pixels with yellow share >= share_min (step b) are averaged into
+    one list of A over the channels, a_c.  For each yellow reference list
+    y_c (raw A), the fit
+        a_c = e + k * y_c + leftover_c
+    (e even darkening, k how much of that yellow) is made with every
+    channel weighted equally.  The question is whether the leftover is as
+    small as the measurement allows.  Its yardsticks:
+      se_c   the standard error of a_c: the spread of the selected pixels
+             in channel c divided by sqrt(number of pixels), A (texture
+             differs from pixel to pixel, so this is an upper bound for
+             a mean list);
+      1.7 mA the shape difference of the two 4 ug/L strips C1062 and
+             C1063 (3l), the best agreement two strips have shown.
+
+    Args:
+        m: `maps_3m` result for `shaved`.
+        d: `amounts_3m` result for `shaved`, side 'shaved'.
+        yellows: name -> {channel name: raw A list value}.
+        shaved, share_min: as above.
+
+    Returns:
+        dict: n (pixels), channels, a (mean list, A), se (A), and per
+        yellow: e, k, fitted, leftover (per channel, A), rms (A).
+    """
+    c = d["Y O B"]["coef"]
+    sel = yellow_share(c) >= share_min
+    names = d["channels"]
+    X = np.stack([m["A_shaved"][n][d["rows"], d["cols"]] for n in names], 1)
+    Xs = X[sel]
+    a = Xs.mean(0)
+    se = Xs.std(0, ddof=1) / np.sqrt(len(Xs))
+    out = dict(n=int(sel.sum()), channels=names, a=a.tolist(),
+               se=se.tolist(), fits={})
+    for lab, y in yellows.items():
+        yv = np.array([y[n] for n in names])
+        S = np.column_stack([np.ones(len(yv)), yv])
+        coef, *_ = np.linalg.lstsq(S, a, rcond=None)
+        fit = S @ coef
+        left = a - fit
+        out["fits"][lab] = dict(e=float(coef[0]), k=float(coef[1]),
+                                fitted=fit.tolist(), leftover=left.tolist(),
+                                rms=float(np.sqrt((left ** 2).mean())))
+    return out
+
+
+def summarize_yellow_check(res, shaved="S1064"):
+    """Print step (c)'s table."""
+    print(f"\nStep 3m (c): {shaved}'s {res['n']} most yellow interior pixels "
+          f"(yellow share >= {SHARE_MIN_3M}) vs yellow references;\n  fit "
+          "a = e + k * yellow list, all channels weighted equally; mA = "
+          "0.001 A")
+    labs = list(res["fits"])
+    print("  channel         mean A  se mA | " + " | ".join(
+        f"{lab}: leftover mA" for lab in labs))
+    for i, n in enumerate(res["channels"]):
+        print(f"  {n:15s} {res['a'][i]:+.3f}  {1000 * res['se'][i]:4.1f}  | "
+              + " | ".join(f"{1000 * res['fits'][lab]['leftover'][i]:+14.1f}"
+                           for lab in labs))
+    for lab in labs:
+        f = res["fits"][lab]
+        print(f"  {lab}: e {f['e']:+.3f} A, k {f['k']:.3f}, leftover rms "
+              f"{1000 * f['rms']:.1f} mA  (median se "
+              f"{1000 * np.median(res['se']):.1f} mA; C1062 vs C1063 1.7 mA)")
+
+
+def show_yellow_check(res, shaved="S1064", savefig=True):
+    """
+    Figure (c): the most yellow pixels' mean list beside each fitted yellow
+    (top) and the leftover with +-2 standard errors (bottom), linked x.
+    """
+    import matplotlib.pyplot as plt
+    names = res["channels"]
+    x = np.arange(len(names))
+    fig, axs = plt.subplots(2, 1, figsize=(11, 7), sharex=True,
+                            layout="constrained")
+    se2 = 2000 * np.array(res["se"])
+    axs[0].errorbar(x, res["a"], yerr=np.array(se2) / 1000, fmt="o",
+                    color="goldenrod", ms=4,
+                    label=f"{shaved}, {res['n']} most yellow pixels (mean)")
+    for (lab, f), col in zip(res["fits"].items(), ("darkorange", "olive")):
+        axs[0].plot(x, f["fitted"], "-", color=col,
+                    label=f"e + k x {lab}  (e {f['e']:+.3f}, k {f['k']:.2f})")
+        axs[1].plot(x, 1000 * np.array(f["leftover"]), "o-", color=col,
+                    ms=3, label=f"{lab}: rms {1000 * f['rms']:.1f} mA")
+    axs[1].fill_between(x, -se2, se2, color="0.85",
+                        label="+-2 standard errors of the mean list")
+    axs[1].axhline(0, color="k", lw=0.6)
+    axs[0].set_ylabel("A (bigger = darker)")
+    axs[1].set_ylabel("leftover, mA\n(measured - fitted)")
+    axs[1].set_xticks(x)
+    axs[1].set_xticklabels(names, rotation=75, fontsize=8)
+    axs[0].legend(fontsize=8)
+    axs[1].legend(fontsize=8)
+    fig.suptitle(f"Step 3m (c): do {shaved}'s most yellow interior pixels "
+                 "(yellow share >= {:.1f}) have the shape of yellow?".format(
+                     SHARE_MIN_3M), fontsize=9)
+    if savefig:
+        out = FIG / "depth_3m_yellow_check.png"
+        fig.savefig(out, dpi=90, bbox_inches="tight")
+        out.with_suffix(".txt").write_text(NOTE_YELLOW.format(
+            shaved=shaved, share=SHARE_MIN_3M, n=res["n"]))
+        print(f"fig saved to {out}")
+    return fig
+
+
+NOTE_YELLOW = """\
+depth_3m_yellow_check.png  (depth_study.py, show_yellow_check; step 3m (c))
+
+The question: where {shaved} is cut deepest, is its color the yellow of
+the reference strips?  ({shaved} was shaved from C1064, 40 ug/L, whose
+surface reads orange.)
+
+The {n} interior pixels of {shaved} whose yellow share Y / (Y + O + B) is
+{share} or more in the 3-color fit (step b, depth_3m_shares.png) are
+averaged into one list of A over the channels (top, gold dots; bars = 2
+standard errors).  A = -log10(R / dry-pad R), bigger = darker; G = mean of
+the Gb and Gr layers.
+
+Each yellow reference (C1052, 12.8 ug/L, the 3l yellow; C1057, 5 ug/L) is
+fitted to it as  e + k x reference list  (e = an even darkening, the same
+in every channel; k = how much of that yellow), all channels weighted
+equally (lines, top).  Bottom: the leftover, measured minus fitted, mA
+(0.001 A), with the band of +-2 standard errors of the mean list.  A
+leftover inside the band, or near the 1.7 mA by which the two 4 ug/L strips
+differ, means the shape matches.
+"""
+
+
 def _save(name, obj):
     """Write color_out/<name>.json."""
     (OUT / f"{name}.json").write_text(json.dumps(obj, indent=1))
@@ -745,6 +891,9 @@ def run():
         b     ref_lists_3m, amounts_3m -> terminal,
               color_out/depth_3m_amounts.json; show_amounts_3m ->
               fig/depth_3m_amounts.png, depth_3m_shares.png (+ .txt)
+        c     yellow_check_3m -> terminal,
+              color_out/depth_3m_yellow_check.json; show_yellow_check ->
+              fig/depth_3m_yellow_check.png (+ .txt)
     """
     maps, dropped = {}, {}
     for shaved, orig in FILES_3M.items():     # steps 1 (needed by all)
@@ -752,7 +901,7 @@ def run():
         maps[shaved] = maps_3m(shaved, orig, keep)
     for shaved, orig in FILES_3M.items():
         m = maps[shaved]
-        if 1:   # step 2 and figure (a)
+        if 0:   # step 2 and figure (a)  (DONE 2026-11-22)
             off = offset_3m(m)
             summarize_3m(shaved, orig, dropped[shaved], m, off)
             _save(f"depth_3m_{shaved}", dict(
@@ -808,6 +957,20 @@ def run():
                       for side, d in sides.items()}
                   for s, sides in am.items()}))
         show_amounts_3m(maps, am)
+    if 1:   # step (c): the most yellow S1064 pixels vs yellow references
+        ys, yraw = ref_lists_3m(chans, YELLOWS_3M)
+        yel = {k: dict(zip(names, v)) for k, v in yraw.items()}
+        res = yellow_check_3m(maps["S1064"], am["S1064"]["shaved"], yel)
+        summarize_yellow_check(res)
+        _save("depth_3m_yellow_check", dict(about=dict(
+            what="Step 3m (c): S1064's most yellow interior pixels (yellow "
+                 f"share >= {SHARE_MIN_3M}) vs yellow references; "
+                 "depth_study.yellow_check_3m",
+            a="mean A per channel of the selected pixels",
+            se="standard error of a (pixel spread / sqrt(n)), A",
+            fits="a = e + k * reference list (raw A), equal weights; "
+                 "leftover per channel and rms, A"), **res))
+        show_yellow_check(res)
 
 
 if __name__ == "__main__":
