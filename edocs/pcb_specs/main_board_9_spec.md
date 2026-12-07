@@ -14,6 +14,7 @@ board 9 boards exist. Nothing in this file should be applied to a cal8 board.
 | Date | Change |
 |---|---|
 | 2026-10-30 | Started the spec. Added a remote power button and power LED; moved touch I²C off GPIO2/3. |
+| 2026-12-02 | Pin map in section 2 is superseded by `main_board_9_design.md` (audio, shared SPI0 for the 595s, backlight on/off on GPIO13, amp mute GPIO5, buttons GPIO23/24/25). Power switch is the GPIO3 button only. |
 | 2026-11-29 | Power button: added a plain-English word list, the failure cases and what the design does about each (3.9), a recommended ESD protection diode (3.10), a "did the app answer?" rule in 3.4, and more bench checks. |
 
 ---
@@ -28,6 +29,8 @@ Add each new change here, then give it a section below.
 ---
 
 ## 2. Pin map
+
+**Superseded 2026-12-02:** use the pin table in `main_board_9_design.md` section 2. The rows below remain only as the record for the power button and touch moves.
 
 This is the full 40-pin header for board 9, not just the differences, so the
 file stands on its own.

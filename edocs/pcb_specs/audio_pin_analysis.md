@@ -108,7 +108,10 @@ From the Adafruit guide (verified by search, 2026-11-29):
   to GND = 12 dB; 100 k to GND = 15 dB. For a 1 W speaker, **3 dB** (100 k to
   Vin) is the safest hardware choice. Software volume does the rest.
 - SD pin: pulled low (under about 0.16 V) means shutdown. It also selects the
-  channel; the default mix is (L+R)/2, which is right for mono.
+  channel: 0.16 to 0.77 V = (L+R)/2 (the board's own 1 MΩ and 100 kΩ give
+  this at 5 V), 0.77 to 1.4 V = Right, above 1.4 V = Left. **A GPIO driving SD
+  at 3.3 V gives Left only** (corrected 2026-12-02; send identical sound on
+  both channels).
 - The guide says speaker impedance must be 4 ohm or more. The 8 ohm speaker is fine.
 
 Still unchecked: output power into 8 ohm at 5 V. Read the MAX98357A datasheet.
