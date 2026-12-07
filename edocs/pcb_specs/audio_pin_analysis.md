@@ -2,6 +2,11 @@
 
 **Status:** planning, 2026-11-29. Written for another agent to read before
 touching pins. Nothing here has been built or bench-tested.
+**Superseded 2026-12-07 for board 9 pins:** the amp uses Pi pins 12, 35 and 40
+(I²S) and pin 8 (GPIO14) for the SD mute, with 5 V from the fused branch (pin 4).
+The LED driver stays on shared SPI0 (one 595), not the `spi-gpio` bus in
+option A below. See `main_board_9_design.md` sections 2 and 5. Options B and C
+below are history.
 **Parts:** Adafruit 3006 (MAX98357A breakout, I2S input only, no analog input),
 Ole Wolff OWS-131845W50A-8 speaker (8 ohm, 1 W rated, about 1.2 W max).
 **Boards compared:** main_board_cal8b (built) and main board 9 (planned,

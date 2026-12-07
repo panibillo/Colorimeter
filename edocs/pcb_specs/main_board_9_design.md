@@ -1,7 +1,7 @@
 # Main board 9: circuit design (starting point for the schematic)
 
 **Status:** design decisions, 2026-12-06. Not drawn in KiCad, not built, not bench-tested.
-**Sources:** `main_board_9_pin_analysis.md` (column A pin set), `main_board_9_spec.md`
+**Sources:** `main_board_9_pin_analysis.md` (pin table, rewritten 2026-12-07 to match this file), `main_board_9_spec.md`
 (power button), `audio_pin_analysis.md`, `adafruit_1651_rpi_interface_reference_markdown.md`,
 cal8 notes, and the 74HC595 datasheet (`PartDataSheets/74HC_HCT595.pdf`).
 
@@ -17,9 +17,9 @@ cal8 notes, and the 74HC595 datasheet (`PartDataSheets/74HC_HCT595.pdf`).
 |---|---|
 | 1 | Pi 3 B is preferred. Zero 2 W and Zero W are compatible substitutes (same 40-pin header). |
 | 2 | The perf (panel) board holds only: the GPIO3 button, the power LED, 3 program buttons, 3 program indicator LEDs. There is no power switch cutting the supply. The panel connector (J10) is split across both sides of the Pi header. |
-| 3 | There is **one** 74HC595 (U1), switching the color LEDs only (through MOSFETs). The second chip (old U2) is removed. The 3 panel indicator LEDs run directly from GPIOs. The backlight, amp mute and display reset also use GPIOs. |
+| 3 | There is **one** 74HC595 (U1), switching the color LEDs only (through MOSFETs). The second chip (old U2) is removed. The 4 panel LEDs (power plus 3 indicators) run directly from GPIOs. The backlight, amp mute and display reset also use GPIOs. |
 | 4 | All 1-Wire devices are powered from 3.3 V (no parasite power). |
-| 5 | The 595s share SPI0 with the display (latch = CE1). This is still the pin-analysis choice. Put 0 Ω pads on SRCLK, SER and RCLK so the separate-bus option B stays open. **Assumed; confirm.** |
+| 5 | The 595 shares SPI0 with the display (latch = CE1). Put 0 Ω pads on SRCLK, SER and RCLK so a separate-bus option B stays possible. **Option B has no free pins now:** only pin 10 (GPIO15) is spare, and a separate bus needs two more (RCLK can stay on CE1). Free two pins or drop the option. **Assumed; confirm.** |
 | 6 | The Ja/Jb/Jc to Pi pin table you gave described cal8. Section 3 replaces it with the board 9 pins. |
 | 7 | Pins 8 and 10 (the UART) are used. The serial console stays off. Pin assignments follow the 2026-12-05 review of which side of the header each part sits on. |
 | 8 | The USB power cable plugs into the Pi, not the board. The board takes 5 V from header pins 2 and 4. A resettable fuse (PTC, 2 A hold, low resistance) protects that 5 V branch. A one-shot fuse was considered on 2026-12-06 and dropped after your retest; you chose the self-resetting part. See section 5A. |
@@ -265,7 +265,7 @@ Grounds: use the nearest ground pin on the same side as the wire (odd 9, 25, 39;
 
 1. Color LED count (7 or 8).
 2. Meter check: does header RESET reach the ILI9341 reset, and what does D3/LITE do?
-3. Confirm shared SPI0 for the 595s (decision 5).
+3. Confirm shared SPI0 for the 595 (decision 5), and decide whether to keep the 0 Ω pads for option B, which has no free pins.
 4. Read the 3006's silkscreen for the header order and the +/- terminal marks.
 5. Verify the speaker's wire colors on delivery.
 6. Confirm that the four panel LEDs stay off during boot (GPIO pull-downs), and that the backlight state at boot (GPIO2 pull-up) is acceptable.

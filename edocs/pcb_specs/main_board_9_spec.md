@@ -14,7 +14,7 @@ board 9 boards exist. Nothing in this file should be applied to a cal8 board.
 | Date | Change |
 |---|---|
 | 2026-10-30 | Started the spec. Added a remote power button and power LED; moved touch I²C off GPIO2/3. |
-| 2026-12-02 | Pin map in section 2 is superseded by `main_board_9_design.md` (audio, shared SPI0 for the 595s, backlight on/off on GPIO13, amp mute GPIO5, buttons GPIO23/24/25). Power switch is the GPIO3 button only. |
+| 2026-12-07 | Pin map in section 2 is superseded by `main_board_9_design.md`: one 595 on shared SPI0, backlight on/off on GPIO2, amp mute on GPIO14, buttons on GPIO27/22/5, touch I²C on GPIO13/26, power LED on GPIO16 (pin 36), 1-Wire on GPIO17. Power switch is the GPIO3 button only. Sections 3.2, 3.3, 3.5 and bench check 2 updated to match. |
 | 2026-11-29 | Power button: added a plain-English word list, the failure cases and what the design does about each (3.9), a recommended ESD protection diode (3.10), a "did the app answer?" rule in 3.4, and more bench checks. |
 
 ---
@@ -24,13 +24,13 @@ board 9 boards exist. Nothing in this file should be applied to a cal8 board.
 Add each new change here, then give it a section below.
 
 1. **Remote power button and power LED** (section 3). The button needs GPIO3,
-   so touch I²C moves to a software I²C bus on GPIO22/27, and GPIO2 is freed.
+   so touch I²C moves to a software I²C bus on GPIO13/26, and GPIO2 is freed (it now carries the backlight on/off).
 
 ---
 
 ## 2. Pin map
 
-**Superseded 2026-12-02:** use the pin table in `main_board_9_design.md` section 2. The rows below remain only as the record for the power button and touch moves.
+**Superseded 2026-12-07:** use the pin table in `main_board_9_design.md` section 2. The rows below are the old 2026-10 plan, kept only as a record of the cal8b pins. Do not use them for board 9.
 
 This is the full 40-pin header for board 9, not just the differences, so the
 file stands on its own.
@@ -62,7 +62,7 @@ file stands on its own.
 | **Spare** | 2, 5, 14, 15, 18 | 3, 29, 8, 10, 12 | GPIO2 newly freed |
 
 Ground pins: 6, 9, 14, 20, 25, 30, 34, 39. Pin 6 sits next to the button
-(pin 5), and pin 39 sits next to the LED (pin 37).
+(pin 5). The ground nearest the power LED (pin 36) is pin 34 or pin 39.
 
 Where the "same" rows come from: `src/ili9341.py`, `src/tsc2007.py`,
 `src/beeper.py`, `src/DS18B20.py`, `src/lighting_cal8.py`, and the overlay block
@@ -115,7 +115,7 @@ touch bus. Board 9 therefore moves touch to two free pins.
                  │                                                │
  GND (pin 6) ────┴──────────────────── GND ───────────────────────┴──┐
                                                                      │
- GPIO26 (pin 37) ── 470 Ω ──────────── LED ──────────── LED anode    │
+ GPIO16 (pin 36) ── 470 Ω ──────────── LED ──────────── LED anode    │
                                                         LED cathode ─┘
 ```
 
@@ -128,9 +128,10 @@ touch bus. Board 9 therefore moves touch to two free pins.
   The resistor's job is only to limit current if the cable picks up a spike.
 - **100 nF capacitor** at the Pi end filters noise picked up by the cable.
   Contact bounce is handled in software (about 50 ms).
-- **ESD diode:** fit one at the connector, on the button wire and (as a second
-  one) on the LED wire. Part, placement and reasons are in 3.10. Leave the
-  footprint on the board even if you decide not to populate it.
+- **ESD diode:** fit one at the connector on the button wire. The LED wire needs
+  none, because the LEDs are inside the case with the Pi. Part, placement and
+  reasons are in 3.10. Leave the footprint on the board even if you decide not
+  to populate it.
 - **LED current.** With 3.3 V, a green LED (about 2.0 V), and 470 Ω, the LED
   draws about 3 mA. That is plenty for an indicator and well inside the GPIO
   limit. Put the resistor at the Pi end, so a shorted cable can't overload the
@@ -143,7 +144,7 @@ touch bus. Board 9 therefore moves touch to two free pins.
 
 ### 3.3 Touch I²C on the new pins
 
-- SDA → GPIO22 (pin 15), SCL → GPIO27 (pin 13), as a software I²C bus
+- SDA → GPIO13 (pin 33), SCL → GPIO26 (pin 37), as a software I²C bus
   (`i2c-gpio`, about 100 kHz), fixed as `/dev/i2c-3`.
 - The Adafruit 1651 shield already has 4.7 kΩ pull-ups on SDA and SCL
   (`edocs/adafruit_1651_rpi_interface_reference_markdown.md`, "Important
@@ -187,8 +188,8 @@ One LED can't tell "halted" apart from "unplugged". See 3.6 if that matters.
 
 ```ini
 dtparam=i2c_arm=off
-dtoverlay=i2c-gpio,bus=3,i2c_gpio_sda=22,i2c_gpio_scl=27,i2c_gpio_delay_us=2
-dtoverlay=gpio-led,gpio=26,label=panel_led,trigger=default-on
+dtoverlay=i2c-gpio,bus=3,i2c_gpio_sda=13,i2c_gpio_scl=26,i2c_gpio_delay_us=2
+dtoverlay=gpio-led,gpio=16,label=panel_led,trigger=default-on
 ```
 
 - `i2c_arm=off` releases GPIO2/3 from the hardware I²C block, so GPIO3 reads as
@@ -224,7 +225,7 @@ dtoverlay=gpio-led,gpio=26,label=panel_led,trigger=default-on
    pins 3 and 5: `sudo poweroff`, wait for the green LED to stop, then briefly
    connect pin 5 to pin 6. The Pi must boot. This confirms the behavior on these
    exact boards with current firmware.
-2. **Software I²C.** Wire a TSC2007 (or the 1651) to GPIO22/27 on a breadboard,
+2. **Software I²C.** Wire a TSC2007 (or the 1651) to GPIO13/26 on a breadboard,
    add the `i2c-gpio` line, and check that `i2cdetect -y 3` shows `48`.
 3. **Pressed voltage.** With the 100 Ω resistor, the voltage at pin 5 is under
    0.3 V when pressed, and `pinctrl get 3` reads `lo` when pressed and `hi` when
