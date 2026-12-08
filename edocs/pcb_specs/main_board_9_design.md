@@ -1,6 +1,7 @@
 # Main board 9: circuit design (starting point for the schematic)
 
 **Status:** design decisions, 2026-12-06. Not drawn in KiCad, not built, not bench-tested.
+**Dropped options and old pin maps:** `main_board_9_deprecated_options.md`.
 **Sources:** `main_board_9_pin_analysis.md` (pin table, rewritten 2026-12-07 to match this file), `main_board_9_spec.md`
 (power button), `audio_pin_analysis.md`, `adafruit_1651_rpi_interface_reference_markdown.md`,
 cal8 notes, and the 74HC595 datasheet (`PartDataSheets/74HC_HCT595.pdf`).
@@ -19,11 +20,11 @@ cal8 notes, and the 74HC595 datasheet (`PartDataSheets/74HC_HCT595.pdf`).
 | 2 | The perf (panel) board holds only: the GPIO3 button, the power LED, 3 program buttons, 3 program indicator LEDs. There is no power switch cutting the supply. The panel connector (J10) is split across both sides of the Pi header. |
 | 3 | There is **one** 74HC595 (U1), switching the color LEDs only (through MOSFETs). The second chip (old U2) is removed. The 4 panel LEDs (power plus 3 indicators) run directly from GPIOs. The backlight, amp mute and display reset also use GPIOs. |
 | 4 | All 1-Wire devices are powered from 3.3 V (no parasite power). |
-| 5 | The 595 shares SPI0 with the display (latch = CE1). Put 0 Ω pads on SRCLK, SER and RCLK so a separate-bus option B stays possible. **Option B has no free pins now:** only pin 10 (GPIO15) is spare, and a separate bus needs two more (RCLK can stay on CE1). Free two pins or drop the option. **Assumed; confirm.** |
-| 6 | The Ja/Jb/Jc to Pi pin table you gave described cal8. Section 3 replaces it with the board 9 pins. |
-| 7 | Pins 8 and 10 (the UART) are used. The serial console stays off. Pin assignments follow the 2026-12-05 review of which side of the header each part sits on. |
-| 8 | The USB power cable plugs into the Pi, not the board. The board takes 5 V from header pins 2 and 4. A resettable fuse (PTC, 2 A hold, low resistance) protects that 5 V branch. A one-shot fuse was considered on 2026-12-06 and dropped after your retest; you chose the self-resetting part. See section 5A. |
-| 9 | All four panel LEDs (power plus 3 indicators) run directly from GPIOs at 3.3 V, **high = on**, LED cathode to ground, series resistor on the main board at the Pi end of the wire. Each LED draws 8 mA or less. The LEDs sit inside the case with the Pi. See section 4. |
+| 5 | The 595 shares SPI0 with the display (latch = CE1). **Assumed; confirm.** |
+| 6 | Ja, Jb and Jc connect the Adafruit 1651 shield to the Pi. Section 3 gives the board 9 pins. |
+| 7 | Pins 8 and 10 (the UART) are used. The serial console stays off. Each part's pin is on the same side of the header as the part. |
+| 8 | The USB power cable plugs into the Pi, not the board. The board takes 5 V from header pins 2 and 4. A resettable fuse (PTC, 2 A hold, low resistance) protects that 5 V branch. See section 5A. |
+| 9 | All four panel LEDs (power plus 3 indicators) run directly from GPIOs at 3.3 V, **high = on**, LED cathode to ground, 330 Ω series resistor on the main board at the Pi end of the wire. Each LED draws about 2 to 4 mA. The LEDs poke out through the case, so each LED wire has an ESD diode footprint. Option M (MOSFET drive from 5 V, header J11) is kept open. See section 4. |
 
 ## 2. Pi header use (board 9)
 
@@ -140,33 +141,73 @@ The 7 color LED count comes from the pin analysis. Output 8 stays spare in case 
 - **/OE and boot (checked against the datasheet):** /OE high makes all outputs high-impedance without changing stored data. /SRCLR clears only the shift register, not the latch, so it cannot stop a power-up flash. /OE is the fix. Boot order: /OE high; software writes zeros and latches; then GPIO25 goes low.
 - **Pull-up value:** 4.7 kΩ to 3.3 V on /OE. The Pi's GPIO25 has a pull-down at reset, so 4.7 kΩ beats 10 kΩ for margin.
 
-### MOSFET stage (as built on cal8, corrected)
+### MOSFET stage (as built on cal8)
 
 Each color LED channel: 595 output, then **470 Ω in series to the gate**, **10 kΩ from gate to GND** (bleeder), AO3400A. The bleeder holds the gate low while /OE is high. With a 470 Ω series resistor and 10 kΩ bleeder, a high output (about 3.3 V) puts about 3.15 V on the gate, which fully turns the MOSFET on (threshold 1.0 to 1.5 V).
-
-Note: the older cal8 notes (`Colorimeter As built components.txt`, `resume_prompt_2_tricky_bits.md`) say "500K". You say the as-built value is 470 Ω. Those notes probably need correcting.
 
 ### Panel LEDs (power LED and 3 indicators)
 
 None of these use a 595. Each is driven directly by a GPIO at 3.3 V:
 
 ```text
- GPIO (pin 36, 38, 18 or 16) ──── R ──── (J10 wire) ──── LED anode
+ GPIO (pin 36, 38, 18 or 16) ──── 330 Ω ──── (J10 wire) ──── LED anode
                                                          LED cathode ──── GND
 ```
 
 - **High = on.** Do not wire them low = on (LED anode to 3.3 V). The Pi's pull-downs at reset would light the LEDs during boot, and a halted Pi would leave the power LED lit.
 - **Current limit:** 8 mA or less per LED. That is the Pi's default pin drive, so no configuration is needed. Four LEDs at 8 mA is 32 mA, under the roughly 50 mA group limit. The 20 mA LED rating is a maximum, not a target. 2 to 5 mA is bright enough for an indicator.
-- **Resistor at the Pi end of the wire** (on the main board, not at the LED). A wire shorted to ground then passes only 3.3 V ÷ R, which is 10 mA or less with 330 Ω or more.
-- **Resistor value by LED color** (the pin sags to about 3.0 V at 8 mA):
+- **Resistor: 330 Ω on all four channels**, at the Pi end of the wire (on the main board, not at the LED). A wire shorted to ground then passes only 3.3 V ÷ 330 Ω = 10 mA, which the pin can take.
+- **Bench test (2026-12-07):** an Inland blue LED (rated 2.8 to 3.6 V, 20 mA) with a 200 Ω resistor drew 4 mA at 3.300 V, 2 mA at 3.001 V and 1 mA at 2.800 V. It lit reliably down to 2.9 V, and its brightness changed by less than half over that range. That puts its forward voltage at about 2.5 to 2.6 V at these low currents, not the 3.0 V of its label. Direct drive from 3.3 V therefore works for blue.
+- **Expected current at 330 Ω** (estimates, with the pin at about 3.2 V): blue about 2 mA, red about 4 mA. A bench check of each LED type you actually use is still needed, because forward voltage varies between types and reels.
+- **ESD:** the LEDs poke out through the case, so a person can touch the lens. Put an ESD diode footprint at the connector on each of the four LED wires (populate if the check in the spec fails). Add a grounded copper strip around the lenses, connected at one point, the perf board ground socket. Layout, connection and checks are in `main_board_9_spec.md` section 3.11.
 
-| LED color | Forward voltage | Resistor | Current |
-|---|---|---|---|
-| Red, yellow, orange | about 1.9 to 2.1 V | 470 Ω | about 2.5 to 3 mA |
-| Blue, green (InGaN), white | about 3.0 V | 100 Ω or less, or use a different color | the margin is under 0.3 V, so the current is very sensitive to the part. **Measure.** |
+### Option M (kept open): panel LEDs through MOSFETs from 5 V
 
-  **Confirm the LED colors** and I will compute each resistor.
-- **ESD:** these LEDs are inside the case with the Pi, so no ESD diodes on their wires.
+Keep this option until the LED requirements are final. It uses the same four
+GPIOs (pins 36, 38, 18, 16), so the pin map does not change. Each channel is the
+same stage as the color LEDs:
+
+```text
+ GPIO ── 470 Ω ──┬── gate               J11 +5 V ──── (panel board: R_led ── LED anode)
+                 │    AO3400A           J11 LEDn ──── (panel board: LED cathode)
+               10 kΩ  drain ── J11 LEDn pin
+                 │    source ── GND
+                GND
+```
+
+- **What it buys:** the GPIO supplies only the gate current, so the LED current is
+  not limited by the Pi's pin limits (8 mA default, about 50 mA per group), and
+  any LED color works from 5 V. The Pi pins are isolated from the panel wires.
+- **Separate header, J11.** The direct-drive header J10 sends a 3.3 V signal to
+  the LED **anode**. Option M sends the MOSFET drain to the LED **cathode**, with
+  the anode on +5 V. The two cannot share a pin, so option M has its own header
+  J11: one common +5 V pin, plus one drain pin per LED (5 pins). (J11 is a new part
+  reference. It is not the old cal8 J1 pin 11 in section 3.)
+- **Panel board decides.** A panel board connects each LED either directly (J10)
+  or through a MOSFET (J11), in any mix, and does not connect unused pins.
+  - A motherboard populated for a different choice than the panel board may not
+    light the LED, but it cannot be damaged.
+  - A fully populated motherboard (both options) works for any panel board.
+- **LED resistor on the panel board.** The resistor depends on the LED color,
+  which the panel board chooses. Put R_led, (5 V − forward voltage) ÷ current, in
+  series with each LED on the panel board. For a red LED at 10 mA, about 300 Ω.
+  The tradeoff: a short on the +5 V wire is limited only by the fuse (section 5A),
+  not by a resistor. The wires run inside the case, so this is accepted.
+- **Avoid cross-plugging.** The one damage path is a panel plugged into the wrong
+  header: a direct-drive panel has ground pins that could land on the +5 V pin of
+  J11, and a MOSFET panel on J10 lights its LEDs backward. Use a different
+  connector series or pin count for J10 and J11, and label both on the silkscreen.
+- **Boot:** the 10 kΩ bleeder holds each gate low, so the LEDs are off at boot, and
+  a halted Pi leaves the power LED dark.
+- **ESD:** the LEDs poke out through the case, so put diode footprints on each
+  J11 LED wire, as for J10 (section 4 above, spec section 3.11).
+- **Fuse budget:** the four LEDs add 0.014 A (minimum) to 0.065 A (maximum) to the
+  5 V branch, so the worst case is about 1.57 A, about 78% of a 2 A fuse
+  (section 5A).
+- **Layout:** the four LED GPIOs (pins 16, 18, 36, 38) are all on the even side of
+  the Pi header, so J11 and the four MOSFET stages fit on that side. For
+  direct-drive-only builds, leave the MOSFETs, bleeders, gate resistors and J11
+  unpopulated (DNP). Footprints for all of them are kept on the board.
 
 ## 5. Speaker and amp (Adafruit 3006 MAX98357A)
 
@@ -190,7 +231,7 @@ None of these use a 595. Each is driven directly by a GPIO at 3.3 V:
     - 0.77 to 1.4 V = Right only; 
     - above 1.4 V = Left only. 
     - The board has a 1 MΩ resistor from SD to Vin and an internal 100 kΩ pull-down. At 5 V that makes about 0.45 V, which is the (L+R)/2 mix.
-  - **Correction:** I earlier said a GPIO driving SD high gives the (L+R)/2 mix. It does not. 3.3 V is above 1.4 V, so the amp plays the **Left** channel only. This is fine if the software sends the same sound on both channels (mono sound in stereo frames). Do not send a sound on the Right channel only.
+  - **Channel:** 3.3 V is above 1.4 V, so a GPIO driving SD high plays the **Left** channel only. That is fine if the software sends the same sound on both channels (mono sound in stereo frames). Do not send a sound on the Right channel only.
   - **Boot:** GPIO14 (pin 8) defaults to a pull-down at reset (with the serial console off). With the board's 1 MΩ to Vin and its 100 kΩ pull-down, SD then sits near the 0.16 V shutdown threshold. **UNVERIFIED:** whether the amp is off or in the (L+R)/2 mode at boot. Listen on the bench. If it matters, a pull-down of about 2 kΩ forces shutdown, at about 1.7 mA when the GPIO drives high.
 - **Mono board facts (same page):** the speaker terminals are 3.5 mm screw blocks, outputs are bridged with no ground connection, Vin 2.5 to 5.5 V, and 5 V into 8 Ω is 1.8 W at 10% distortion. The page says to power-cycle the board after changing the GAIN wiring.
 - **Not stated on the page:** the "+" and "−" labels, the 7-pin header order, the on-board GAIN resistor values, and any bulk capacitor values. Read the silkscreen on your board. The 100 to 470 µF capacitor above is my own suggestion.
@@ -209,7 +250,7 @@ Power enters through the Pi's micro-USB port. The board takes 5 V from header pi
 | **Total, worst case** | **about 1.5 A**. Typical continuous load is about 1.0 to 1.3 A. |
 
 - The color LEDs run from 5 V, switched low-side by the AO3400A, as on cal8. Your measurements (at 5.000 V) are 0.07 A to 0.20 A per LED, 4 on at a time.
-- **Panel LEDs are not in this table.** They run from the GPIOs at 3.3 V (section 4). Your estimate for them on 5 V was 0.065 A total (0.014 A minimum). If that choice changes, add them here.
+- **Panel LEDs are not in this table.** They run from the GPIOs at 3.3 V (section 4). If option M is used, add 0.014 A (minimum) to 0.065 A (maximum), for a worst case of about 1.57 A.
 - **Fuse:** resettable PTC, **2 A hold**, trips at about 4 A, rated 6 V or more, 1812 or 1206 size. Pick a **low-resistance** part, about 0.03 to 0.08 Ω, which gives about 50 to 120 mV at 1.5 A (UNVERIFIED, from memory). Candidate families: Bourns MF-MSMF and Littelfuse 1812L (UNVERIFIED part numbers; check each datasheet for the resistance and the hold current at temperature).
 - **Heat derating:** a PTC's hold current falls as it warms. Inside a case at 40 to 60 °C, a 2 A part may hold only about 1.4 to 1.7 A, which is close to the 1.5 A worst case. If it nuisance-trips in testing, use a 2.5 A hold part. Check the derating curve in the datasheet.
 - **Limit:** a PTC takes a moment to trip, and a 2.5 A wall supply limits its own current before a 2 A part trips fast. A hard short may leave the PTC hot but not tripped while the supply sags. That is still safe for the wiring. The PTC chiefly covers bigger supplies or power banks.
@@ -242,7 +283,7 @@ Connector: **GX12, 3 pins** (twist-lock "aviation" connector, keyed, panel-mount
 
 ## 7. Panel connector (to the perf board)
 
-The panel connector J10 is split across both sides of the Pi header, so each wire takes the pin on its own side.
+The panel connector J10 is split across both sides of the Pi header, so each wire takes the pin on its own side. Option M adds a second header, J11, on the even side (section 4).
 
 | Panel wire | Pi pin | GPIO |
 |---|---|---|
@@ -257,18 +298,19 @@ The panel connector J10 is split across both sides of the Pi header, so each wir
 
 Grounds: use the nearest ground pin on the same side as the wire (odd 9, 25, 39; even 6, 14, 20, 30, 34). The exact ground pin for each wire is a layout choice.
 
-- **ESD:** the four button wires (power button and buttons 1 to 3) get an ESD diode at the connector. The four LED wires do not, because the LEDs are inside the case (section 4).
-- **Button circuit:** 100 Ω in series, **100 nF** (0.1 µF, not µF) to ground, internal pull-up, as in the spec section 3. The 100 nF part is a ceramic SMD capacitor, **X7R**, 0603 or 0805, **16 V or more**. Avoid Y5V and Z5U. Do not use thin film or radial parts.
+- **ESD:** the four button wires (power button and buttons 1 to 3) get an ESD diode at the connector. The four LED wires get a diode footprint too, because the LEDs poke out through the case (section 4 and spec 3.11).
+- **Button circuit:** 100 Ω in series, **100 nF** (0.1 µF, not µF) to ground, internal pull-up, as in the spec section 3. Figures, numbers and checks for buttons 1 to 3 are in `main_board_9_spec.md` section 3.2a. The 100 nF part is a ceramic SMD capacitor, **X7R**, 0603 or 0805, **16 V or more**. Avoid Y5V and Z5U. Do not use thin film or radial parts.
 - **Debounce:** the 100 Ω × 100 nF filter has a 10 µs time constant. It blunts noise and ESD at the pin but does not debounce a button. Debounce in software.
 
 ## 8. Open items
 
 1. Color LED count (7 or 8).
 2. Meter check: does header RESET reach the ILI9341 reset, and what does D3/LITE do?
-3. Confirm shared SPI0 for the 595 (decision 5), and decide whether to keep the 0 Ω pads for option B, which has no free pins.
+3. Confirm shared SPI0 for the 595 (decision 5).
 4. Read the 3006's silkscreen for the header order and the +/- terminal marks.
 5. Verify the speaker's wire colors on delivery.
 6. Confirm that the four panel LEDs stay off during boot (GPIO pull-downs), and that the backlight state at boot (GPIO2 pull-up) is acceptable.
-7. Panel LED colors, to set each series resistor (section 4). Measure the current of any blue, green or white LED.
+7. Bench-test each LED type at 330 Ω from the Pi's 3.3 V (section 4). Only one Inland blue LED has been measured.
 8. Confirm the panel LEDs stay on 3.3 V GPIO drive (not 5 V), and check the PTC part numbers, resistance and hold current at case temperature against the datasheet (section 5A).
-9. Software and config changes (`config.txt`, `spi0-2cs` overlay, touch bus 3, `w1-gpio`, `gpio-led`) per spec section 3.8.
+9. Decide panel LED drive when the LED requirements are final: direct GPIO (section 4) or option M, MOSFETs from 5 V.
+10. Software and config changes (`config.txt`, `spi0-2cs` overlay, touch bus 3, `w1-gpio`, `gpio-led`) per spec section 3.8.

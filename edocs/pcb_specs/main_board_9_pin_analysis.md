@@ -5,6 +5,7 @@ bench-tested. If this file and the design file disagree, the design file wins.
 **Pi boards (interchangeable):** Zero W (slow backup), Zero 2 W, Pi 3 B. All
 three have the same 40-pin header for the pins used here.
 **Companion files:** `main_board_9_design.md` (the netlist reference),
+`main_board_9_deprecated_options.md` (dropped options and old pin maps),
 `main_board_9_spec.md` (power button, touch I²C), `audio_pin_analysis.md`
 (I²S amp).
 
@@ -55,7 +56,7 @@ convention as the design file section 2.
 | **8** | GPIO14 | Amp SD (mute) | (6)(8) |
 | *9* | | *GND* | Jc6 |
 | **10** | GPIO15 | Spare | (6) |
-| **11** | GPIO17 | 1-Wire data | (12) |
+| **11** | GPIO17 | 1-Wire data | (11) |
 | *12* | *GPIO18* | *I²S BCLK* | (8) |
 | **13** | GPIO27 | Panel button 1 | (5) |
 | *14* | | *GND* | |
@@ -76,7 +77,7 @@ convention as the design file section 2.
 | **29** | GPIO5 | Panel button 3 | (5) |
 | *30* | | *GND* | |
 | **31** | GPIO6 | TFT DC, to Jc1 | |
-| **32** | GPIO12 | TFT /RESET, to Ja4 | (11) |
+| **32** | GPIO12 | TFT /RESET, to Ja4 | (10) |
 | 33 | GPIO13 | Touch SDA (software I²C), to Jc8 | (2) |
 | *34* | | *GND* | amp ground |
 | *35* | *GPIO19* | *I²S LRCLK* | (8) |
@@ -88,25 +89,16 @@ convention as the design file section 2.
 
 **Spare:** pin 10 (GPIO15) and 595 output 8.
 
-**Retired options.** The 2026-11-29 plan had two other columns. They are no
-longer valid, and the design file does not use them:
-
-- *Column B, 595 on its own software bus.* It needed three free GPIOs
-  (SCLK, SER, RCLK) and only one is spare now. Keeping the 0 Ω pads on the 595
-  inputs (design file decision 5) keeps the idea open, but the bus would need
-  two more pins (RCLK can stay on CE1). **Open: free two pins, or drop the
-  option.**
-- *Column C, hardware-I²C touch.* It would put touch on GPIO2 and GPIO3 and
-  lose the power button's wake-up. Touch is now on GPIO13 and GPIO26.
-
 ### Footnotes
 
 1. Power button on GPIO3 (pin 5): 100 Ω, 100 nF (X7R ceramic) and an ESD diode
    at the connector. The four panel LEDs (power on GPIO16 pin 36, indicators
    on GPIO20 pin 38, GPIO24 pin 18, GPIO23 pin 16) are driven directly from
    the GPIOs at 3.3 V, **high = on**, each with a series resistor on the main
-   board at the Pi end of the wire, 8 mA or less per LED. The LEDs are inside
-   the case, so no ESD diodes. The power LED uses the `gpio-led` overlay.
+   board at the Pi end of the wire, 330 Ω each (about 2 to 4 mA). The LEDs
+   poke out through the case, so each LED wire gets an ESD diode footprint at
+   the connector. Option M (MOSFETs from 5 V, header J11) is kept open in the
+   design file. The power LED uses the `gpio-led` overlay.
    Details: `main_board_9_spec.md` section 3 and design file section 4.
 2. Software I²C (`i2c-gpio`, bus 3, about 100 kHz): SDA on GPIO13 (pin 33), SCL
    on GPIO26 (pin 37). The TSIRQ line is on GPIO4 (pin 7).
@@ -121,20 +113,20 @@ longer valid, and the design file does not use them:
 5. Buttons are on GPIO27 (pin 13), GPIO22 (pin 15) and GPIO5 (pin 29). Each
    uses the internal pull-up, 100 Ω series, a 100 nF X7R ceramic SMD capacitor
    (0603 or 0805, 16 V or more) to ground, and an ESD diode at the connector.
-   The 10 µs filter does not debounce, so debounce in software.
+   The 10 µs filter does not debounce, so debounce in software. Circuit
+   figures, numbers and bench checks: `main_board_9_spec.md` section 3.2a.
 6. GPIO14 (pin 8) is the amp's SD mute and GPIO15 (pin 10) is spare. The serial
    console stays off.
 7. GPIO2 (pin 3) is the backlight on/off output, with no PWM. Its 1.8 kΩ Pi
    pull-up makes it read high at boot, and the LITE level that means "on" is
    unverified.
 8. I²S pins are fixed. Amp mute is GPIO14. Amp boot state is unverified.
-9. (Not used.)
-10. USB power goes into the Pi. The board takes 5 V from header pins 2 and 4
+9. USB power goes into the Pi. The board takes 5 V from header pins 2 and 4
     through a resettable fuse (PTC, 2 A hold, low resistance). Worst-case 5 V
     load is about 1.5 A (display 0.2 A, amp 0.5 A, color LEDs up to 0.8 A).
     Use a 2.5 A or better supply. Design file section 5A.
-11. Display /RESET is on GPIO12 (pin 32).
-12. 1-Wire on GPIO17 (pin 11): 4.7 kΩ pull-up to 3.3 V, 100 Ω series, ESD
+10. Display /RESET is on GPIO12 (pin 32).
+11. 1-Wire on GPIO17 (pin 11): 4.7 kΩ pull-up to 3.3 V, 100 Ω series, ESD
     diode on DATA, GX12 3-pin connector (design file section 6).
 
 ---
@@ -186,7 +178,9 @@ ground on the same side.
 
 **Wiring:** each button goes between its pin and ground, using the Pi's built-in
 pull-up (software setting), with 100 Ω in series, 100 nF to ground, and an ESD
-diode at the connector.
+diode at the connector. Figures and numbers are in `main_board_9_spec.md`
+section 3.2a. Note that GPIO22 and GPIO27 reset to pull-**down**, so the
+pull-up must be set early (config.txt) or they read as pressed during boot.
 
 **Interrupts, polling, or something else?**
 
@@ -227,22 +221,12 @@ parameters for GPIO chip selects on SPI0 still need to be confirmed.
 
 ---
 
-## 4. Changes from the other planning files
-
-- **Audio analysis:** it suggested moving the LED driver to a software bus on
-  GPIO5 and GPIO2. Board 9 shares SPI0 instead. GPIO14 is the amp mute.
-- **Board 9 spec:** the section 2 pin map is superseded. Power LED is now on
-  GPIO16 (was GPIO26), and touch is on GPIO13/26 (was GPIO22/27).
-- **Design file, 2026-12-05 to 2026-12-07:** one 595 instead of two, 7 color
-  LEDs, panel LEDs driven directly by GPIOs, new pin map, 5 V PTC fuse, GX12
-  1-Wire connector. See `main_board_9_design.md`.
-
-## 5. Things you may have forgotten
+## 4. Things you may have forgotten
 
 - **595 power-up flash:** covered by /OE above.
 - **RUN reset button:** not on the 40-pin header, but plan its pads.
 - **Panel connector:** power button, four LEDs, three buttons and grounds. Put an
-  ESD diode on each button wire.
+  ESD diode on each button wire, and a diode footprint on each LED wire.
 - **Interrupt for I²C chips:** the only spare GPIO is pin 10 (GPIO15).
 - **Speaker noise:** the amp runs from 5 V. Keep BCLK short and the speaker
   leads away from the touch and display wires.
@@ -250,7 +234,7 @@ parameters for GPIO chip selects on SPI0 still need to be confirmed.
   confirmed for it. The software I²C and shared SPI0 are the items most likely
   to feel slow on it.
 
-## 6. Not yet checked against sources
+## 5. Not yet checked against sources
 
 - SPI0 CE1 as a latch for a 595 (timing and overlay setup).
 - The `spi0-2cs` overlay options, and GPIO chip selects on SPI0.
