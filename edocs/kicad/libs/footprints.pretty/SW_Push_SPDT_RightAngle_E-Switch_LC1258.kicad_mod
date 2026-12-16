@@ -1,0 +1,223 @@
+(footprint "SW_Push_SPDT_RightAngle_E-Switch_LC1258"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(descr "E-Switch LC1258 series right-angle pushbutton, 3 PC pins in line at 2.50 mm (0.9 mm holes) plus 2 mechanical tabs (1.2 mm holes) at +/-5.60 mm. Origin = pin 2 (COM). Pad numbers 1,2,3 left to right as in the E-Switch drawing (P.C. MOUNTING view, plunger toward +X); check the view against the part before first build. Source: E-Switch Series LC data sheet p.55.")
+	(tags "E-Switch LC1258 pushbutton right angle SPDT THT")
+	(property "Reference" "REF**"
+		(at 0 -4.2 0)
+		(layer "F.SilkS")
+		(uuid "84d45e12-ee8f-432c-a51b-170ac67faabd")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "SW_Push_SPDT_RightAngle_E-Switch_LC1258"
+		(at 5 4.2 0)
+		(layer "F.Fab")
+		(uuid "bf6d6e66-1407-4272-a4c4-be0a24443979")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" "https://configured-product-images.s3.amazonaws.com/Datasheets/LC.pdf"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "c37f4aa0-a5eb-4c47-bbcc-bcf12f9e56db")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Description" "E-Switch LC1258 right-angle pushbutton, 3 PC pins + 2 mechanical tabs"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "836d20ac-00fe-4a3e-a7eb-b9193ba8d606")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(attr through_hole)
+	(duplicate_pad_numbers_are_jumpers no)
+	(fp_line
+		(start -5.9 -2.6)
+		(end -5.9 -0.1)
+		(stroke
+			(width 0.15)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "753f295c-25d0-4d57-b63e-649afcbe9d68")
+	)
+	(fp_line
+		(start -5.9 -2.6)
+		(end 4.35 -2.6)
+		(stroke
+			(width 0.15)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "635c5343-2ca1-4780-89ee-7e8975fa4327")
+	)
+	(fp_line
+		(start -4.3 2.4)
+		(end 6.1 2.4)
+		(stroke
+			(width 0.15)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "f5aa1f1c-1af9-4390-8a76-3fbf4384ff7b")
+	)
+	(fp_line
+		(start 6.1 -1.1)
+		(end 6.1 2.4)
+		(stroke
+			(width 0.15)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "692b1557-cfa5-485c-ba8e-37856b035e9a")
+	)
+	(fp_rect
+		(start -6.9 -3.6)
+		(end 16.3 3)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.CrtYd")
+		(uuid "4c0b7094-d1ac-4633-8a54-a41fe35bda64")
+	)
+	(fp_rect
+		(start -5.9 -2.6)
+		(end 6.1 2.4)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.Fab")
+		(uuid "caca792c-8f42-4b56-a5dd-12220f25533f")
+	)
+	(fp_rect
+		(start 6.1 -1.75)
+		(end 16.1 1.75)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.Fab")
+		(uuid "3c551f8a-8019-4543-8848-f36e72d066a2")
+	)
+	(fp_text user "1"
+		(at -2.5 -1.9 0)
+		(layer "F.SilkS")
+		(uuid "626baf23-2aab-4910-bbdd-5e2fafa9a20e")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.15)
+			)
+		)
+	)
+	(fp_text user "2"
+		(at 0 -1.9 0)
+		(layer "F.SilkS")
+		(uuid "1f302db1-2a01-4a25-b226-60ddb14ffe6b")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.15)
+			)
+		)
+	)
+	(fp_text user "3"
+		(at 2.5 -1.9 0)
+		(layer "F.SilkS")
+		(uuid "67d95f33-5c74-4166-966f-593ee26a745c")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.15)
+			)
+		)
+	)
+	(fp_text user "${REFERENCE}"
+		(at 0.5 1.5 0)
+		(layer "F.Fab")
+		(uuid "f8ae05f6-946b-4de8-b56f-e19ecec05ad6")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(fp_text user "plunger"
+		(at 11.1 0 0)
+		(layer "F.Fab")
+		(uuid "2f960e3e-73ae-4c5b-818c-0a535a5594ec")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.15)
+			)
+		)
+	)
+	(pad "" thru_hole circle
+		(at -5.6 1.2)
+		(size 2 2)
+		(drill 1.2)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "2dd14100-55f5-4eec-81f6-0cbc85a6bc60")
+	)
+	(pad "" thru_hole circle
+		(at 5.6 -2.3)
+		(size 2 2)
+		(drill 1.2)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "33fe3fee-24e3-4534-820c-5d47d4df254c")
+	)
+	(pad "1" thru_hole circle
+		(at -2.5 0)
+		(size 1.6 1.6)
+		(drill 0.9)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "55524842-b0a3-4ff6-9617-f50414246bed")
+	)
+	(pad "2" thru_hole circle
+		(at 0 0)
+		(size 1.6 1.6)
+		(drill 0.9)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "d2678e96-8083-4532-80f5-e2129170e6fe")
+	)
+	(pad "3" thru_hole circle
+		(at 2.5 0)
+		(size 1.6 1.6)
+		(drill 0.9)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "45561de1-369d-428c-967a-c9065b329987")
+	)
+	(embedded_fonts no)
+)

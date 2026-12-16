@@ -1,5 +1,13 @@
 # Main board 9: circuit design (starting point for the schematic)
 
+> **Out of date for KiCad v2 (notice added 2026-12-14).** The pin table and connector names
+> below predate `kicad/main_board_9v2/`. The current documents are the 4-part guide
+> (`main_board_9_guide_1_functions.md` to `_4_circuits.md`), updated 2026-12-14 to match KiCad,
+> and `main_board_9v2_pin_check.md` (comparison and bench tests). Main differences: power LED on
+> GPIO5 (Pi-Pin 29); indicator LEDs 1, 2, 3 on GPIO23, GPIO24, GPIO16; button 3 dropped; spares
+> GPIO15 and GPIO20; panel parts on the main board (no J10 panel connector); 595 is U2; display sockets
+> are J10, J7, J9 (formerly Ja, Jb, Jc); Option M by solder jumpers instead of J11.
+
 **Status:** design decisions, 2026-12-06. Not drawn in KiCad, not built, not bench-tested.
 **Dropped options and old pin maps:** `main_board_9_deprecated_options.md`.
 **Sources:** `main_board_9_pin_analysis.md` (pin table, rewritten 2026-12-07 to match this file), `main_board_9_spec.md`
