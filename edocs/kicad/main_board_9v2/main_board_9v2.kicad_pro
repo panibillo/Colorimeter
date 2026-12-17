@@ -82,24 +82,20 @@
           "Btn on back"
         ],
         [
-          "courtyards_overlap|107524076|56844984|c3217751-620e-4fb8-aee1-5b4deba31ac1|ca5db8e2-e2dd-453f-81d7-dfc76eb4c643",
-          "Btn on back"
+          "courtyards_overlap|107217807|56844984|c3217751-620e-4fb8-aee1-5b4deba31ac1|ca5db8e2-e2dd-453f-81d7-dfc76eb4c643",
+          "Opposite sides"
         ],
         [
           "courtyards_overlap|107846504|105139715|e9d58532-0905-4d02-8d60-c5c600c81786|fd1feb14-6f5d-4426-845f-27246567e7ae",
           "Btn on back"
         ],
         [
-          "courtyards_overlap|112518800|75162400|50f2a44c-8f11-40a8-a917-e9052cdda495|d44b9997-d61c-4434-81da-9fd629e0eaa1",
-          "set jumper before populating switch"
+          "courtyards_overlap|110162582|82030472|03872064-d2e0-48fb-af7b-c9339590c212|11be9c6d-88e2-421d-b216-d4921afe8171",
+          "Allowable courtyard overlap"
         ],
         [
-          "courtyards_overlap|112621800|78222600|4e20ca13-f496-46cf-a10c-e08a9e64876e|50f2a44c-8f11-40a8-a917-e9052cdda495",
-          "set jumper before populating switch"
-        ],
-        [
-          "courtyards_overlap|115008800|78222600|4e20ca13-f496-46cf-a10c-e08a9e64876e|d44b9997-d61c-4434-81da-9fd629e0eaa1",
-          "set jumper before populating switch"
+          "courtyards_overlap|110166498|73718400|03872064-d2e0-48fb-af7b-c9339590c212|cd6ab778-df73-420d-becc-a53ef7212e65",
+          "Allowable courtyard overlap"
         ],
         [
           "starved_thermal|59543708|95748121|ea99e5cc-9267-4fa8-8002-d57a3526da22|5722f31c-8259-498c-8209-3b4855fcb50a|F.Cu",
@@ -130,8 +126,8 @@
           "internally connected"
         ],
         [
-          "unconnected_items|105968230|114783288|F.Cu|4|7d5b43d5-0868-43fe-b96e-03acc5ed28c5|eae752d1-3756-4832-a249-886beb5d79dd",
-          "internally connected"
+          "unconnected_items|105892600|114783288|F.Cu|4|7d5b43d5-0868-43fe-b96e-03acc5ed28c5|ef482b17-134f-48b1-88a4-cf6eead096ce",
+          "button is internally connected"
         ]
       ],
       "meta": {
@@ -154,7 +150,7 @@
         "footprint_filters_mismatch": "ignore",
         "footprint_symbol_field_mismatch": "warning",
         "footprint_symbol_mismatch": "warning",
-        "footprint_type_mismatch": "ignore",
+        "footprint_type_mismatch": "warning",
         "hole_clearance": "error",
         "hole_to_hole": "warning",
         "holes_co_located": "warning",
@@ -905,7 +901,7 @@
         "uuid": "80e61fec-0337-46b6-9035-f5c3f40342e0"
       }
     ],
-    "used_designators": "#FLG1-3,#PWR3,#PWR7-8,#PWR10,#PWR12,#PWR19,#PWR21-23,#PWR25-45,C4-9,D1-16,F1-2,J1-12,JP1-9,Q11,R2-13,R22,R31,R36-46,RT1,Rd11,Rg4,Rg11,SW1-5,U3-4",
+    "used_designators": "#FLG1-3,#PWR3,#PWR7-8,#PWR10,#PWR12,#PWR19,#PWR21-23,#PWR25-50,C4-9,D1-16,F1-2,J1-12,JP1-9,Q11,R2-13,R22,R31,R36-46,RT1,Rd11,Rg4,Rg11,S1-2,SW1-5,U3-4",
     "variants": []
   },
   "sheets": [
