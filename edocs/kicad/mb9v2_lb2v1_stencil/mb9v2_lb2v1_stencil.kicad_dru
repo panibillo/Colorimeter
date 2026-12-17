@@ -1,0 +1,37 @@
+(version 1)
+
+# Make the class widths into minimums.
+(rule "5V trunk min width"
+(condition "A.NetName == '+5V' || A.intersectsArea('5VSOURCE')")
+(constraint track_width (min 40mil))) 
+
+(rule "LED feed min width"
+(condition "A.hasNetclass('LED_COLOR')")
+(constraint track_width (min 30mil)))
+
+(rule "LED channel min width"
+(condition "A.hasNetclass('LED_PANEL')")
+(constraint track_width (min 20mil)))
+
+(rule "3V3 min width"
+(condition "A.hasNetclass('PWR_3V3')")
+(constraint track_width (min 15mil)))
+
+# Ground: wide inside the LED region, free elsewhere (fine-pitch pins).
+(rule "LED ground width"
+(condition "A.NetName == 'GND' && A.intersectsArea('LED_GND_AREA')")
+(constraint track_width (min 20mil) (opt 20mil)))
+
+# Power vias must be the power size.
+(rule "power via size"
+(condition "A.Type == 'Via' && (A.NetName == '+5V' || A.NetName == '+5Vc' || A.hasNetclass('LED_COLOR'))")
+(constraint via_diameter (min 23.62mil))
+(constraint hole_size (min 11.8mil)))
+
+(rule "5V branch min width"
+(condition "A.NetName == '+5V' && A.intersectsArea('5V min 30 mil')")
+(constraint track_width (min 30mil)))
+
+(rule "5V led min width"
+(condition "A.NetName == '+5V' && A.intersectsArea('5V min 20 mil')")
+(constraint track_width (min 20mil)))

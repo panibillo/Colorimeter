@@ -1,0 +1,9 @@
+(sym_lib_table
+	(version 7)
+	(lib (name "rpi_zero_GPIO") (type "KiCad") (uri "/home/bill/kicad/libraries/rpizero") (options "") (descr ""))
+	(lib (name "colorimeter_symbols") (type "KiCad") (uri "/home/bill/Projects/Colorimeter/edocs/kicad/libs/symbols") (options "") (descr ""))
+	(lib (name "colorimeter_connectors") (type "KiCad") (uri "/home/bill/Projects/Colorimeter/edocs/kicad/libs/symbols/colorimeter_connectors.kicad_sym") (options "") (descr ""))
+	(lib (name "colorimeter_leds") (type "KiCad") (uri "/home/bill/Projects/Colorimeter/edocs/kicad/libs/symbols/colorimeter_leds.kicad_sym") (options "") (descr ""))
+	(lib (name "colorimeter_rpi_header") (type "KiCad") (uri "/home/bill/Projects/Colorimeter/edocs/kicad/libs/symbols/colorimeter_rpi_header.kicad_sym") (options "") (descr "RPi GPIO header without ID pins 27/28"))
+	(lib (name "colorimeter_switches") (type "KiCad") (uri "/home/bill/Projects/Colorimeter/edocs/kicad/libs/symbols/colorimeter_switches.kicad_sym") (options "") (descr "TE 1-1825027-1 right-angle tactile switch (SnapEDA)"))
+)
