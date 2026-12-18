@@ -21,6 +21,11 @@ warn() { echo "  ⚠ $1"; WARN=$((WARN+1)); }
 
 echo "=== Colorimeter peripheral check ($(hostname), $(date '+%Y-%m-%d %H:%M')) ==="
 
+# i2cdetect (and iw) live in /usr/sbin, which is not on a normal user's PATH
+# on Raspberry Pi OS Trixie. Without this, an installed i2c-tools is reported
+# as missing.
+PATH="${PATH}:/usr/sbin:/sbin"
+
 # ── SPI0 (display) ──────────────────────────────────────────────────────────
 echo "SPI0 (ILI9341 display):"
 if [[ -e /dev/spidev0.0 ]]; then pass "/dev/spidev0.0 present"

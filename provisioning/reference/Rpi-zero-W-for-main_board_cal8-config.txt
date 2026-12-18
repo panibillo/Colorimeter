@@ -61,5 +61,8 @@ dtoverlay=w1-gpio,gpiopin=16
 # cs0_pin=23 redirects CE0 away from GPIO18, which is used for JP2/J3 routing.
 # The 74HC595 does not use hardware CE; RCLK is driven manually by GPIO24.
 dtoverlay=spi1-1cs,cs0_pin=23
+# SPI0 with one CE, so GPIO7 is not claimed as SPI0 CE1: GPIO7 drives the
+# royal_blue LED directly (src/lighting_cal8.py). Added 2026-12-18.
+dtoverlay=spi0-1cs
 # ─────────────────────────────────────────────────────────────
 

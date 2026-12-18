@@ -94,19 +94,55 @@ dtoverlay=spi0-1cs
 
 Save and exit: **Ctrl+O**, Enter, **Ctrl+X**.
 
-> ⚠ **`spi0-1cs` — verify against the running reference unit.** The committed
-> cal8 config file
-> (`provisioning/reference/Rpi-zero-W-for-main_board_cal8-config.txt`) **omits**
-> `dtoverlay=spi0-1cs`, but the detailed cal8 guide **includes** it, because a
-> default `dtparam=spi=on` claims **GPIO7 as SPI0 CE1** — and GPIO7 is LED
-> channel 9 on this board. Before trusting either, check the working `rpizero1`:
-> ```bash
-> ssh rpizero1 'grep -n spi0-1cs /boot/firmware/config.txt; pinctrl get 7'
-> ```
-> If GPIO7 there is a plain input/output (not `a0`/ALT0), the reference unit
-> frees it — keep `spi0-1cs`. If it is ALT0 and channel 9 still works, the LED
-> is driven a different way and you can drop the line. Match the reference; do
-> not change how the shipped hardware behaves.
+> ✅ **`spi0-1cs` is required (settled 2026-12-18).** A plain `dtparam=spi=on`
+> claims **GPIO7 as SPI0 CE1**, but on the cal8 board GPIO7 drives the
+> royal_blue LED directly (channel 2 in `src/lighting_cal8.py`, which states
+> that it needs this overlay). The reference cal8 config file
+> (`provisioning/reference/Rpi-zero-W-for-main_board_cal8-config.txt`) used to
+> omit the line; it was added there on the same date. After the reboot,
+> `pinctrl get 7` should show a plain input/output, not `a0` (ALT0).
+
+---
+
+## Step 2b′ — Load the I2C device driver at boot
+
+`dtparam=i2c_arm=on` starts the I2C **bus** driver (`i2c_bcm2835`), but the
+`/dev/i2c-1` device file that the touch code opens comes from a separate kernel
+module, **`i2c-dev`**. `raspi-config` adds that module when you turn I2C on
+there; editing `config.txt` by hand does **not**. Without it, `/dev/i2c-1`
+never appears and the touchscreen cannot be read.
+
+```bash
+# On the Pi:
+printf '%s\n' '# Colorimeter: /dev/i2c-1 for the TSC2007 touch controller' i2c-dev \
+    | sudo tee /etc/modules-load.d/i2c-dev.conf
+sudo modprobe i2c-dev        # load it now as well; the file covers every later boot
+```
+
+Safe to repeat: the file is rewritten with the same content each time.
+
+*(Found while re-commissioning rpizero3 on 2026-12-18.)*
+
+---
+
+## Step 2b″ — Keep Wi-Fi power saving off
+
+With Wi-Fi power saving on (the default), the Zero 2 W drops off the network
+for seconds at a time: SSH sessions hang, uploads stall and `apt` downloads fail
+with "Temporary failure resolving". It also makes the instrument unpleasant to
+use remotely. Turn it off permanently through NetworkManager:
+
+```bash
+# On the Pi:
+printf '%s\n' '# Colorimeter: Wi-Fi power saving off (2 = disable); it causes dropouts on the Zero 2 W.' \
+    '[connection]' 'wifi.powersave = 2' \
+    | sudo tee /etc/NetworkManager/conf.d/wifi-powersave-off.conf
+sudo /usr/sbin/iw dev wlan0 set power_save off   # takes effect now; the file covers later boots
+/usr/sbin/iw dev wlan0 get power_save            # → Power save: off   (also after the reboot)
+```
+
+`iw` lives in `/usr/sbin`, which is not on a normal user's PATH, hence the full
+path. Safe to repeat.
 
 ---
 
@@ -139,9 +175,14 @@ sudo reboot
 # wait ~30–60 s, reconnect, then:
 ls /dev/spidev0.*    # → /dev/spidev0.0  (display, SPI0)
 ls /dev/spidev1.*    # → /dev/spidev1.0  (LED driver, SPI1)
-ls /dev/i2c-1        # → /dev/i2c-1      (touch bus)
-ls /sys/bus/w1/devices/   # → a 28-* entry if the probe is connected
+ls /dev/i2c-1        # → /dev/i2c-1      (touch bus; missing = step 2b′ skipped)
+/usr/sbin/i2cdetect -y 1  # → 48 in the grid (TSC2007 touch controller)
+ls /sys/bus/w1/devices/   # → w1_bus_master1, plus a 28-* entry if the probe is connected
 ```
+
+> Right after boot, `i2cdetect` can report "Permission denied" on
+> `/dev/i2c-1` for a few seconds, until udev gives the file to the `i2c` group.
+> Wait and run it again before looking for a fault.
 
 Full per-peripheral verification (with expected `pinctrl` states, `i2cdetect`,
 temperature read, PWM blink, and the shift-register walk test) is in

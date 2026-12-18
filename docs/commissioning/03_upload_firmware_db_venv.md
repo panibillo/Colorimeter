@@ -173,6 +173,22 @@ cd ~/pi/Colorimeter
 ./provisioning/make_venv.sh            # create .venv, verify key imports
 ```
 
+> **Allow 15–30 minutes for `bootstrap_system.sh`.** OpenCV and picamera2 pull in
+> several hundred packages (Qt, GTK, Mesa). On a weak Wi-Fi link, downloads fail
+> with "Temporary failure resolving" or "Unable to fetch some archives". Turn
+> Wi-Fi power saving off first ([step 2b″](02_peripherals.md)), then just run the
+> script again: what already downloaded stays in apt's cache. If it still fails,
+> install with retries and IPv4 only:
+> ```bash
+> sudo apt-get -o Acquire::Retries=10 -o Acquire::ForceIPv4=true update
+> sudo apt-get -o Acquire::Retries=10 -o Acquire::ForceIPv4=true install -y <the PKGS list in bootstrap_system.sh>
+> ```
+> then rerun `bootstrap_system.sh`, which finds the packages present and only
+> checks the `input` group. Do not run it with `sudo`: it uses `whoami` to pick
+> the user for the group step.
+>
+> *(Both problems hit when re-commissioning rpizero3 on 2026-12-18.)*
+
 `make_venv.sh` finishes by importing `numpy`, `cv2`, `h5py`, `yaml`, `spidev`,
 `gpiozero`, `lgpio`, `smbus2`, `picamera2`, and `evdev` **from inside the venv**
 and printing their versions. If any import fails, fix it before continuing — the
